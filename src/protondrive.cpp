@@ -300,11 +300,6 @@ bool isFull()
 
 enum class Level { Add, Full };
 
-QString hhmm(qint64 t)
-{
-    return QDateTime::fromSecsSinceEpoch(t).toString(u"HH:mm"_s);
-}
-
 } // namespace
 
 class ProtonDriveWorker : public KIO::WorkerBase
@@ -333,7 +328,6 @@ private:
     std::optional<KIO::WorkerResult> requireAccess(Level level, const QString &action, const QUrl &url);
     std::optional<KIO::WorkerResult> refuseMoveFallback(const QUrl &dest, const QUrl &src = {});
     void warnNotDone(const QString &text);
-    bool isViewListing() const;
 
     // --- CLI
     QString cliPath();
@@ -719,13 +713,6 @@ std::optional<KIO::WorkerResult> ProtonDriveWorker::clearDestination(const QStri
 
 // ===================================================================== access
 
-bool ProtonDriveWorker::isViewListing() const
-{
-    // A folder shown in a window (Dolphin, file dialogs) — not a copy job's recursive
-    // sub-listing, and not a script without a window.
-    return hasMetaData(u"window-id"_s) && !hasMetaData(u"no-auth-prompt"_s);
-}
-
 QString cacheDir()
 {
     return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + u"/kio-protondrive"_s;
@@ -881,15 +868,6 @@ KIO::WorkerResult ProtonDriveWorker::listDir(const QUrl &url)
         // right-click menu; this covers a missed timer (e.g. after suspend or a reboot).
         QFile::remove(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
                       + u"/kio/servicemenus/protondrive-readonly.desktop"_s);
-    }
-    if (isViewListing()) {
-        if (isFull()) {
-            infoMessage(u"🔓 Proton Drive: full access until %1"_s.arg(hhmm(fullUntil())));
-        } else if (!m_locked) {
-            infoMessage(u"➕ Proton Drive: add only until %1"_s.arg(hhmm(unlockedUntil())));
-        } else {
-            infoMessage(u"🔒 Proton Drive: read only"_s);
-        }
     }
     if (segs.isEmpty()) {
         KIO::UDSEntryList list;
