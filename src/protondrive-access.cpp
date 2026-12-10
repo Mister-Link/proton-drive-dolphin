@@ -21,6 +21,7 @@
 #include <QRadioButton>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QVBoxLayout>
 
 using namespace Qt::StringLiterals;
@@ -70,10 +71,14 @@ int main(int argc, char **argv)
     const qint64 addUntil = readEpoch(u"unlocked-until"_s);
     const qint64 fullUntil = std::min(readEpoch(u"full-until"_s), addUntil);
 
+    const bool wasFull = now < fullUntil;
+    const bool wasAdd = !wasFull && now < addUntil;
+
     QDialog dlg;
     dlg.setWindowTitle(u"Allow Changes"_s);
     auto *layout = new QVBoxLayout(&dlg);
-    layout->setSpacing(10);
+    layout->setContentsMargins(22, 18, 22, 16);
+    layout->setSpacing(0);
 
     auto *title = new QLabel(u"Allow Changes to Proton Drive"_s);
     QFont tf = title->font();
@@ -81,6 +86,7 @@ int main(int argc, char **argv)
     tf.setBold(true);
     title->setFont(tf);
     layout->addWidget(title);
+    layout->addSpacing(16);
 
     const auto subtext = [](const QString &text, int indent) {
         auto *l = new QLabel(text);
@@ -91,6 +97,7 @@ int main(int argc, char **argv)
     };
 
     auto *row = new QHBoxLayout;
+    row->setSpacing(8);
     row->addWidget(new QLabel(u"Duration:"_s));
     auto *duration = new QComboBox;
     for (const auto &[minutes, label] : {std::pair{5, u"5 minutes"_s}, {15, u"15 minutes"_s}, {30, u"30 minutes"_s}, {60, u"1 hour"_s}}) {
@@ -100,48 +107,52 @@ int main(int argc, char **argv)
     row->addWidget(duration);
     row->addStretch();
     layout->addLayout(row);
-    layout->addWidget(subtext(u"Returns to read-only afterwards."_s, 0));
     layout->addSpacing(4);
+    layout->addWidget(subtext(u"Returns to read-only afterwards."_s, 0));
+    layout->addSpacing(18);
 
-    const int radioIndent = 24;
-    auto *addOnly = new QRadioButton(u"Add only"_s);
-    addOnly->setChecked(true);
-    layout->addWidget(addOnly);
-    layout->addWidget(subtext(u"Add new files and folders."_s, radioIndent));
-    auto *full = new QRadioButton(u"Full access"_s);
-    layout->addWidget(full);
-    layout->addWidget(subtext(u"Add, rename, replace, move, and delete files and folders."_s, radioIndent));
+    // Each option: radio button with its description tucked underneath.
+    const int indent = QApplication::style()->pixelMetric(QStyle::PM_ExclusiveIndicatorWidth)
+        + QApplication::style()->pixelMetric(QStyle::PM_RadioButtonLabelSpacing);
+    const auto option = [&](const QString &label, const QString &description) {
+        auto *radio = new QRadioButton(label);
+        layout->addWidget(radio);
+        layout->addSpacing(2);
+        layout->addWidget(subtext(description, indent));
+        layout->addSpacing(12);
+        return radio;
+    };
+    auto *readOnly = option(u"Read only"_s, u"Browse and copy files out. Nothing can be changed."_s);
+    auto *addOnly = option(u"Add only"_s, u"Add new files and folders."_s);
+    auto *full = option(u"Full access"_s, u"Add, rename, replace, move, and delete files and folders."_s);
+    (wasFull ? full : addOnly)->setChecked(true);
+    QObject::connect(readOnly, &QRadioButton::toggled, duration, [duration](bool on) {
+        duration->setEnabled(!on);
+    });
+
+    if (wasFull || wasAdd) {
+        layout->addWidget(subtext(u"Currently: %1 until %2."_s.arg(wasFull ? u"Full access"_s : u"Add only"_s,
+                                                                   hhmm(wasFull ? fullUntil : addUntil)),
+                                  0));
+        layout->addSpacing(12);
+    }
+    layout->addSpacing(6);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setText(u"Allow Changes"_s);
+    buttons->button(QDialogButtonBox::Ok)->setText(u"Allow"_s);
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-
-    // Only while changes are allowed: a way back to read-only, and what's allowed until when.
-    constexpr int kReturnedToReadOnly = 3;
-    if (now < addUntil) {
-        auto *back = buttons->addButton(u"Return to Read-Only"_s, QDialogButtonBox::ResetRole);
-        QObject::connect(back, &QPushButton::clicked, &dlg, [&dlg] {
-            dlg.done(kReturnedToReadOnly);
-        });
-        const bool isFull = now < fullUntil;
-        layout->addSpacing(4);
-        layout->addWidget(subtext(u"Currently: %1 until %2."_s.arg(isFull ? u"Full access"_s : u"Add only"_s,
-                                                                   hhmm(isFull ? fullUntil : addUntil)),
-                                  0));
-    }
-    layout->addSpacing(6);
     layout->addWidget(buttons);
-    dlg.setMinimumWidth(400);
+    dlg.setMinimumWidth(440);
 
-    const int result = dlg.exec();
-    if (result == kReturnedToReadOnly) {
+    if (dlg.exec() != QDialog::Accepted) {
+        return 1;
+    }
+    constexpr int kReturnedToReadOnly = 3;
+    if (readOnly->isChecked()) {
         const bool ok = writeEpoch(u"full-until"_s, 0) && writeEpoch(u"unlocked-until"_s, 0);
         return ok ? kReturnedToReadOnly : 2;
-    }
-    if (result != QDialog::Accepted) {
-        return 1;
     }
     const int minutes = std::clamp(duration->currentData().toInt(), 1, 60);
     const qint64 until = QDateTime::currentSecsSinceEpoch() + qint64(minutes) * 60;

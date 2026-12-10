@@ -34,12 +34,13 @@ Proton Drive always opens **read only**: browse, open and copy files out.
 To make changes, right-click in Proton Drive → **Proton Drive → Allow Changes…**:
 
 - **Duration:** 5, 15 or 30 minutes, or 1 hour. Returns to read-only afterwards.
+- **Read only:** browse and copy files out. Nothing can be changed.
 - **Add only** (default): add new files and folders. Name collisions get Dolphin's usual dialog;
   Rename and Skip work, Overwrite is refused.
 - **Full access:** add, rename, replace, move, and delete files and folders.
 
-While changes are allowed, **Proton Drive → Return to Read-Only** appears in the right-click menu
-(and as a button in the dialog). It disappears again once you're back to read only.
+Choosing **Read only** and **Allow** ends access early. While changes are allowed,
+**Proton Drive → Return to Read-Only** also appears in the right-click menu.
 
 If you try something your current access doesn't allow, a popup says **nothing was changed** and
 why. When a move is refused, Dolphin's "copy, then delete" fallback is refused too, so you never
