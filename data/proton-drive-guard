@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # proton-drive-guard — stands in front of the real `proton-drive` CLI and refuses anything that
 # could change your Proton Drive while it's locked. Read-only commands always pass through.
-# Unlock with: protondrive-helper unlock [MINUTES]   (or "Lock / Unlock Drive" in Dolphin's Places)
+# Write access comes only from Dolphin: open Proton Drive and choose "Read and write".
 #
 # Installed by `protondrive-helper install-guard`, which moves the real binary to
 # ~/.local/lib/proton-drive/proton-drive and puts this script at ~/.local/bin/proton-drive.
@@ -78,5 +78,5 @@ if unlocked || allowed "$@"; then
 fi
 
 echo "Proton Drive is locked (read-only), so nothing was changed." >&2
-echo "To make changes, unlock first: protondrive-helper unlock 15  (or 'Lock / Unlock Drive' in Dolphin's Places)" >&2
+echo "To make changes, open Proton Drive in Dolphin and choose 'Read and write' (right-click → Proton Drive → Change access…)." >&2
 exit 3

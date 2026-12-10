@@ -55,27 +55,38 @@ def check_results(res):
             raise RuntimeError((item.get("error") or {}).get("message") or "operation failed")
 
 
-# ---- write lock (shared with the KIO worker) ----------------------------------------------
-UNLOCK_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
-                           "kio-protondrive", "unlocked-until")
-RELOCK_UNIT = "protondrive-relock"
+# ---- access (shared with the KIO worker and proton-drive-guard) ---------------------------
+# Write access is granted only from the dialog Dolphin shows when you open Proton Drive.
+# This helper can take access away (change-access, lock) but never grant it.
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "kio-protondrive")
+UNLOCK_FILE = os.path.join(CONFIG_DIR, "unlocked-until")
+READ_FILE = os.path.join(CONFIG_DIR, "read-until")
+SECTIONS = [{"id": i} for i in ("my-files", "devices", "shared-with-me", "shared-by-me", "trash")]
 
 
-def unlocked_until():
+def read_epoch(path):
     try:
-        with open(UNLOCK_FILE) as f:
+        with open(path) as f:
             return int(f.read().strip())
     except (OSError, ValueError):
         return 0
 
 
+def write_epoch(path, value):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(str(int(value)))
+    os.replace(tmp, path)
+
+
 def require_unlocked():
-    if time.time() >= unlocked_until():
-        raise RuntimeError("Proton Drive is locked (read-only). Use Proton Drive → Unlock Writing first.")
+    if time.time() >= read_epoch(UNLOCK_FILE):
+        raise RuntimeError("Proton Drive is read only. Use Proton Drive → Change access… and choose Read and write.")
 
 
 def refresh_views(urls):
-    """Ask open Dolphin views to re-list so read-only/writable state shows up immediately."""
+    """Ask open Dolphin views to re-list (which also brings up the access dialog when needed)."""
     dirs = {"protondrive:/"} | {f"protondrive:/{s['id']}" for s in SECTIONS}
     for url in urls:
         if url.startswith("protondrive:"):
@@ -86,50 +97,29 @@ def refresh_views(urls):
                         f"string:{d}"], check=False, capture_output=True)
 
 
-SECTIONS = [{"id": i} for i in ("my-files", "devices", "shared-with-me", "shared-by-me", "trash")]
-
-
-def set_lock(until, urls, stop_timer=True):
-    os.makedirs(os.path.dirname(UNLOCK_FILE), exist_ok=True)
-    tmp = UNLOCK_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(str(int(until)))
-    os.replace(tmp, UNLOCK_FILE)
-    # Replace any pending re-lock timer (but not from inside that timer's own run).
-    if stop_timer:
-        subprocess.run(["systemctl", "--user", "stop", f"{RELOCK_UNIT}.timer", f"{RELOCK_UNIT}.service"],
-                       check=False, capture_output=True)
+def act_change_access(urls):
+    write_epoch(UNLOCK_FILE, 0)
+    write_epoch(READ_FILE, 0)
     refresh_views(urls)
+    return 0
 
 
-def act_unlock(args):
-    minutes = 15
-    if args and args[0].isdigit():
-        minutes, args = int(args[0]), args[1:]
-    minutes = max(1, min(minutes, 24 * 60))
-    until = time.time() + minutes * 60
-    set_lock(until, args)
-    # When it expires: mark locked, refresh views, tell the user.
-    subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={RELOCK_UNIT}",
-                    f"--on-active={minutes * 60}", os.path.abspath(sys.argv[0]), "lock", "--expired"],
-                   check=False, capture_output=True)
-    return notify(f"Proton Drive is writable until {time.strftime('%H:%M', time.localtime(until))}. "
-                  "It locks itself again after that.")
-
-
-def act_lock(args):
-    expired = "--expired" in args
-    set_lock(0, [a for a in args if a != "--expired"], stop_timer=not expired)
-    return notify("Proton Drive locked again (read-only)." if expired else "Proton Drive locked (read-only).")
+def act_lock(urls):
+    """Drop write access now (keeps a Read only choice, so it won't ask again)."""
+    write_epoch(UNLOCK_FILE, 0)
+    refresh_views(urls)
+    return 0
 
 
 def act_status(_args):
-    until = unlocked_until()
-    if time.time() < until:
-        msg = f"Writable until {time.strftime('%H:%M', time.localtime(until))}"
+    now = time.time()
+    w, r = read_epoch(UNLOCK_FILE), read_epoch(READ_FILE)
+    if now < w:
+        print(f"Read and write until {time.strftime('%H:%M', time.localtime(w))}")
+    elif now < r:
+        print(f"Read only until {time.strftime('%H:%M', time.localtime(r))}")
     else:
-        msg = "Locked (read-only)"
-    print(msg)
+        print("Read only (not chosen yet: Dolphin will ask)")
     return 0
 
 
@@ -308,7 +298,7 @@ ACTIONS = {
     "restore": act_restore,
     "leave": act_leave,
     "empty-trash": act_empty_trash,
-    "unlock": act_unlock,
+    "change-access": act_change_access,
     "lock": act_lock,
     "status": act_status,
     "install-guard": act_install_guard,
@@ -322,7 +312,7 @@ def main():
         print(f"usage: {os.path.basename(sys.argv[0])} {{{'|'.join(ACTIONS)}}} [MINUTES] [protondrive:/...]",
               file=sys.stderr)
         return 2
-    if sys.argv[1] not in ("unlock", "lock", "status", "install-guard", "uninstall-guard"):
+    if sys.argv[1] not in ("change-access", "lock", "status", "install-guard", "uninstall-guard"):
         CLI = find_cli()
     try:
         return ACTIONS[sys.argv[1]](sys.argv[2:])

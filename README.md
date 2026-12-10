@@ -27,7 +27,55 @@ network can't hang your session or block suspend.
 **Delete is safe:** outside Trash, deleting moves the item to Proton Drive's trash. Deleting inside
 `protondrive:/trash` is permanent.
 
+## Read only unless you say otherwise
+
+Opening Proton Drive in Dolphin asks how you want to open it:
+
+> **How do you want to open Proton Drive?** [Read only] [Read and write] [Cancel]
+
+- **Read only:** browse, open and copy files out. Every change is refused. You're asked again
+  after a while (1 hour by default).
+- **Read and write:** changes are allowed for a limited time (15 minutes by default), then it goes
+  back to asking.
+- **Cancel:** you don't enter Proton Drive.
+
+Write access can only be granted from that dialog:
+- Scripts, `kioclient` and agents have no window to show it in, so they always get read only.
+- Every change is checked against the current choice at the moment it happens.
+- Right-click → **Proton Drive → Change access…** asks again, e.g. to switch from read only to
+  read and write.
+
+Your Drive isn't mounted and nothing is mirrored locally, so `rm -rf` (even with `sudo`) can't
+reach it.
+
+**Settings** live inside Dolphin too, at **Proton Drive → Settings**:
+- how long Read and write lasts
+- how soon to ask again after Read only
+- the status-bar message
+- the current access (open it to choose again)
+
+Click an option, then click the value you want.
+
+### Optional: guard the CLI as well
+
+The `proton-drive` CLI talks to your Drive directly, so a script calling it would bypass Dolphin.
+To give it the same rule, run:
+
+```sh
+protondrive-helper install-guard     # undo with: protondrive-helper uninstall-guard
+```
+
+This puts a guard in front of `proton-drive`:
+- Read-only commands (list, info, download, sharing status…) always work.
+- Everything else, including abbreviations, the interactive shell and unknown commands, is
+  refused unless you've chosen Read and write in Dolphin.
+- Check the current state with `protondrive-helper status`.
+
+The guard stops accidents, not someone determined: the real binary is moved to
+`~/.local/lib/proton-drive/`, and anything that calls it there directly isn't checked.
+
 **Right-click → Proton Drive** adds:
+- Change Access…
 - Copy Public Link (creates a viewer link if there isn't one)
 - Remove Public Link
 - Restore from Trash
@@ -68,7 +116,7 @@ To uninstall: `sudo pacman -R kio-protondrive`
 **Fedora**
 
 ```sh
-sudo dnf install cmake gcc-c++ extra-cmake-modules kf6-kio-devel qt6-qtbase-devel python3 libnotify
+sudo dnf install cmake gcc-c++ extra-cmake-modules kf6-kio-devel kf6-kconfig-devel qt6-qtbase-devel python3 libnotify
 git clone https://github.com/Mister-Link/proton-drive-dolphin.git && cd proton-drive-dolphin
 cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
 cmake --build build
@@ -78,7 +126,7 @@ sudo cmake --install build
 **Debian / Ubuntu / KDE neon** (needs KF6, e.g. Debian 13+, Kubuntu 25.04+)
 
 ```sh
-sudo apt install cmake g++ extra-cmake-modules libkf6kio-dev qt6-base-dev python3 libnotify-bin
+sudo apt install cmake g++ extra-cmake-modules libkf6kio-dev libkf6config-dev qt6-base-dev python3 libnotify-bin
 git clone https://github.com/Mister-Link/proton-drive-dolphin.git && cd proton-drive-dolphin
 cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
 cmake --build build
@@ -88,7 +136,7 @@ sudo cmake --install build
 **openSUSE**
 
 ```sh
-sudo zypper install cmake gcc-c++ kf6-extra-cmake-modules kf6-kio-devel qt6-base-devel python3 libnotify-tools
+sudo zypper install cmake gcc-c++ kf6-extra-cmake-modules kf6-kio-devel kf6-kconfig-devel qt6-base-devel python3 libnotify-tools
 ```
 
 Then build with the same three `cmake` commands as Fedora.
@@ -97,6 +145,9 @@ To uninstall a CMake install: `sudo xargs rm < build/install_manifest.txt`
 
 Optional extras for the right-click actions: `wl-clipboard` (copying links on Wayland, or `xclip`
 on X11) and `zenity` or `kdialog` (confirmation dialogs).
+
+Optionally, run `protondrive-helper install-guard` to put the CLI under the same read-only rule
+(see above).
 
 ### 3. Open it
 
@@ -128,7 +179,8 @@ Files:
 |---|---|
 | `src/protondrive.cpp` | the KIO worker |
 | `src/protondrive.json` | protocol metadata |
-| `data/protondrive-helper` | right-click actions (Python) |
+| `data/protondrive-helper` | right-click actions, `change-access`, `status`, `install-guard` (Python) |
+| `data/proton-drive-guard` | optional read-only guard in front of the CLI |
 | `data/protondrive-actions.desktop` | Dolphin service menu |
 | `data/protondrive.desktop` | **Network** (`remote:/`) entry |
 
