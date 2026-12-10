@@ -102,10 +102,56 @@ def refresh_views(urls):
                         f"string:{d}"], check=False, capture_output=True)
 
 
+# "Return to Read-Only" is in the right-click menu only while changes are allowed: KDE service
+# menus can't be conditional, so this menu file is added on grant and removed when access ends.
+READONLY_MENU = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
+                             "kio", "servicemenus", "protondrive-readonly.desktop")
+EXPIRE_UNIT = "protondrive-expire"
+
+
+def show_readonly_item(until):
+    os.makedirs(os.path.dirname(READONLY_MENU), exist_ok=True)
+    tmp = READONLY_MENU + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("""[Desktop Entry]
+Type=Service
+MimeType=all/all;
+X-KDE-Protocols=protondrive
+X-KDE-Priority=TopLevel
+X-KDE-Submenu=Proton Drive
+Icon=folder-cloud
+Actions=returnToReadOnly;
+
+[Desktop Action returnToReadOnly]
+Name=Return to Read-Only
+Icon=object-locked
+Exec=%s read-only %%U
+""" % os.path.abspath(sys.argv[0]))
+    os.chmod(tmp, 0o755)  # KDE ignores non-executable service menus in the home folder
+    os.replace(tmp, READONLY_MENU)
+    # Take it away again when access runs out.
+    subprocess.run(["systemctl", "--user", "stop", f"{EXPIRE_UNIT}.timer"], check=False, capture_output=True)
+    delay = max(1, int(until - time.time()) + 2)
+    subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={EXPIRE_UNIT}",
+                    f"--on-active={delay}", os.path.abspath(sys.argv[0]), "expire"],
+                   check=False, capture_output=True)
+
+
+def hide_readonly_item():
+    try:
+        os.remove(READONLY_MENU)
+    except FileNotFoundError:
+        pass
+
+
 def act_allow_changes(urls):
     dialog = shutil.which("protondrive-access") or "/usr/bin/protondrive-access"
     rc = subprocess.run([dialog], check=False).returncode
-    if rc in (0, 3):  # changes allowed, or returned to read-only
+    if rc == 0:
+        show_readonly_item(read_epoch(UNLOCK_FILE))
+    elif rc == 3:  # returned to read-only from the dialog
+        hide_readonly_item()
+    if rc in (0, 3):
         refresh_views(urls)
     return 0
 
@@ -114,7 +160,17 @@ def act_lock(urls):
     """Back to read only now."""
     write_epoch(FULL_FILE, 0)
     write_epoch(UNLOCK_FILE, 0)
+    hide_readonly_item()
+    subprocess.run(["systemctl", "--user", "stop", f"{EXPIRE_UNIT}.timer"], check=False, capture_output=True)
     refresh_views(urls)
+    return 0
+
+
+def act_expire(_args):
+    """Run by the timer: if access has really ended, remove the menu item and refresh views."""
+    if time.time() >= read_epoch(UNLOCK_FILE):
+        hide_readonly_item()
+        refresh_views([])
     return 0
 
 
@@ -308,6 +364,7 @@ ACTIONS = {
     "allow-changes": act_allow_changes,
     "read-only": act_lock,
     "lock": act_lock,
+    "expire": act_expire,
     "status": act_status,
     "install-guard": act_install_guard,
     "uninstall-guard": act_uninstall_guard,
@@ -320,7 +377,7 @@ def main():
         print(f"usage: {os.path.basename(sys.argv[0])} {{{'|'.join(ACTIONS)}}} [MINUTES] [protondrive:/...]",
               file=sys.stderr)
         return 2
-    if sys.argv[1] not in ("allow-changes", "read-only", "lock", "status", "install-guard", "uninstall-guard"):
+    if sys.argv[1] not in ("allow-changes", "read-only", "lock", "expire", "status", "install-guard", "uninstall-guard"):
         CLI = find_cli()
     try:
         return ACTIONS[sys.argv[1]](sys.argv[2:])

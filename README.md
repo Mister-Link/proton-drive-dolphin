@@ -38,7 +38,8 @@ To make changes, right-click in Proton Drive → **Proton Drive → Allow Change
   Rename and Skip work, Overwrite is refused.
 - **Full access:** add, rename, replace, move, and delete files and folders.
 
-While changes are allowed, the same dialog has a **Return to Read-Only** button.
+While changes are allowed, **Proton Drive → Return to Read-Only** appears in the right-click menu
+(and as a button in the dialog). It disappears again once you're back to read only.
 
 If you try something your current access doesn't allow, a popup says **nothing was changed** and
 why. When a move is refused, Dolphin's "copy, then delete" fallback is refused too, so you never

@@ -886,6 +886,12 @@ KIO::WorkerResult ProtonDriveWorker::listDir(const QUrl &url)
 {
     const auto segs = segments(url);
     m_locked = !isUnlocked();
+    if (m_locked) {
+        // Access ended: the helper's timer normally removes "Return to Read-Only" from the
+        // right-click menu; this covers a missed timer (e.g. after suspend or a reboot).
+        QFile::remove(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                      + u"/kio/servicemenus/protondrive-readonly.desktop"_s);
+    }
     if (isViewListing()) {
         if (isFull()) {
             infoMessage(u"🔓 Proton Drive: full access until %1"_s.arg(hhmm(fullUntil())));
