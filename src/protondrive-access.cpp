@@ -86,13 +86,17 @@ int main(int argc, char **argv)
     tf.setBold(true);
     title->setFont(tf);
     layout->addWidget(title);
+    layout->addSpacing(2);
+    layout->addWidget(new QLabel(wasFull  ? u"Currently: Full access until %1."_s.arg(hhmm(fullUntil))
+                                 : wasAdd ? u"Currently: Add only until %1."_s.arg(hhmm(addUntil))
+                                          : u"Currently: Read only."_s));
     layout->addSpacing(16);
 
     const auto subtext = [](const QString &text, int indent) {
         auto *l = new QLabel(text);
         l->setWordWrap(true);
         l->setEnabled(false); // dimmed, like KDE's secondary text
-        l->setContentsMargins(indent, 0, 0, 0);
+        l->setContentsMargins(indent, -5, 0, 0); // snug under its control
         return l;
     };
 
@@ -107,7 +111,6 @@ int main(int argc, char **argv)
     row->addWidget(duration);
     row->addStretch();
     layout->addLayout(row);
-    layout->addSpacing(4);
     layout->addWidget(subtext(u"Returns to read-only afterwards."_s, 0));
     layout->addSpacing(18);
 
@@ -117,7 +120,6 @@ int main(int argc, char **argv)
     const auto option = [&](const QString &label, const QString &description) {
         auto *radio = new QRadioButton(label);
         layout->addWidget(radio);
-        layout->addSpacing(2);
         layout->addWidget(subtext(description, indent));
         layout->addSpacing(12);
         return radio;
@@ -130,16 +132,10 @@ int main(int argc, char **argv)
         duration->setEnabled(!on);
     });
 
-    if (wasFull || wasAdd) {
-        layout->addWidget(subtext(u"Currently: %1 until %2."_s.arg(wasFull ? u"Full access"_s : u"Add only"_s,
-                                                                   hhmm(wasFull ? fullUntil : addUntil)),
-                                  0));
-        layout->addSpacing(12);
-    }
     layout->addSpacing(6);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setText(u"Allow"_s);
+    buttons->button(QDialogButtonBox::Ok)->setText(u"Apply"_s);
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);

@@ -39,7 +39,7 @@ To make changes, right-click in Proton Drive → **Proton Drive → Allow Change
   Rename and Skip work, Overwrite is refused.
 - **Full access:** add, rename, replace, move, and delete files and folders.
 
-Choosing **Read only** and **Allow** ends access early. While changes are allowed,
+Choosing **Read only** and **Apply** ends access early. While changes are allowed,
 **Proton Drive → Return to Read-Only** also appears in the right-click menu.
 
 If you try something your current access doesn't allow, a popup says **nothing was changed** and
