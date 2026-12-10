@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Dolphin right-click actions for protondrive:/ URLs, backed by the proton-drive CLI."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from urllib.parse import unquote, urlparse
+
+SLASH_STAND_IN = "∕"
+APP = "Proton Drive"
+
+
+def find_cli():
+    env = os.environ.get("PROTON_DRIVE_CLI")
+    if env and os.access(env, os.X_OK):
+        return env
+    found = shutil.which("proton-drive")
+    if found:
+        return found
+    for d in ("~/.local/bin", "~/bin", "/usr/local/bin"):
+        p = os.path.expanduser(os.path.join(d, "proton-drive"))
+        if os.access(p, os.X_OK):
+            return p
+    sys.exit(notify("The proton-drive CLI was not found.", error=True))
+
+
+CLI = None
+
+
+def notify(msg, error=False):
+    subprocess.run(["notify-send", "-a", APP, "-i", "dialog-error" if error else "folder-cloud", APP, msg],
+                   check=False)
+    return 1 if error else 0
+
+
+def cli(*args):
+    r = subprocess.run([CLI, *args, "--json"], capture_output=True, text=True, env={**os.environ, "NO_COLOR": "1"})
+    if r.returncode != 0:
+        lines = [l.strip() for l in (r.stderr or r.stdout).splitlines() if l.strip()]
+        trace = [l[7:] for l in lines if l.startswith("Trace: ")]
+        msg = trace[0] if trace else next((l for l in lines if not l.startswith(("===", "at "))), "command failed")
+        raise RuntimeError(msg)
+    out = r.stdout.strip()
+    try:
+        return json.loads(out) if out else None
+    except json.JSONDecodeError:
+        return None
+
+
+def check_results(res):
+    for item in res if isinstance(res, list) else []:
+        if item.get("ok") is False:
+            raise RuntimeError((item.get("error") or {}).get("message") or "operation failed")
+
+
+def esc(name):
+    return name.replace(SLASH_STAND_IN, "/").replace("/", "\\/")
+
+
+def to_cli_path(url):
+    segs = [unquote(s) for s in urlparse(url).path.split("/") if s]
+    if not segs:
+        raise RuntimeError("Pick an item inside Proton Drive")
+    sec = segs[0]
+    if len(segs) == 1:
+        return "/" + sec, segs
+    if sec == "shared-by-me":
+        for n in cli("filesystem", "list", "/shared-by-me") or []:
+            name = (n.get("name") or {}).get("value") or n.get("uid")
+            if name.replace("/", SLASH_STAND_IN) == segs[1]:
+                return "/my-files/" + n["uid"] + "".join("/" + esc(s) for s in segs[2:]), segs
+        raise RuntimeError("Item not found")
+    return "/" + sec + "".join("/" + esc(s) for s in segs[1:]), segs
+
+
+def copy_to_clipboard(text):
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+        subprocess.run(["wl-copy", text], check=True)
+    elif shutil.which("qdbus6") or shutil.which("qdbus"):
+        q = shutil.which("qdbus6") or shutil.which("qdbus")
+        subprocess.run([q, "org.kde.klipper", "/klipper", "setClipboardContents", text], check=True)
+    elif shutil.which("xclip"):
+        subprocess.run(["xclip", "-selection", "clipboard"], input=text, text=True, check=True)
+    else:
+        raise RuntimeError("No clipboard tool found (wl-copy, qdbus or xclip)")
+
+
+def act_copy_link(urls):
+    links = []
+    for url in urls:
+        path, segs = to_cli_path(url)
+        info = cli("sharing", "status", path) or {}
+        link = (info.get("urlAccess") or {}).get("url") if isinstance(info, dict) else None
+        if not link:
+            info = cli("sharing", "set-url", path, "--role", "viewer") or {}
+            link = (info.get("urlAccess") or {}).get("url")
+        if not link:
+            raise RuntimeError(f"Couldn't get a link for {segs[-1]}")
+        links.append(link)
+    copy_to_clipboard("\n".join(links))
+    return notify("Public link copied to clipboard" if len(links) == 1 else f"{len(links)} public links copied")
+
+
+def act_remove_link(urls):
+    for url in urls:
+        path, _ = to_cli_path(url)
+        cli("sharing", "remove-url", path)
+    return notify("Public link removed")
+
+
+def act_restore(urls):
+    paths = []
+    for url in urls:
+        path, segs = to_cli_path(url)
+        if segs[0] != "trash" or len(segs) != 2:
+            raise RuntimeError("Restore only works on items in Proton Drive's Trash")
+        paths.append(path)
+    check_results(cli("filesystem", "restore", *paths))
+    return notify(f"Restored {len(paths)} item{'s' if len(paths) != 1 else ''}")
+
+
+def act_leave(urls):
+    for url in urls:
+        path, segs = to_cli_path(url)
+        if segs[0] != "shared-with-me":
+            raise RuntimeError("Leave only works on items in 'Shared with me'")
+        cli("sharing", "leave", path)
+    return notify("Left the share")
+
+
+def confirm(question, ok_label):
+    """Ask before something irreversible. Refuses (returns False) if no dialog tool is available."""
+    if shutil.which("kdialog"):
+        r = subprocess.run(["kdialog", "--title", APP, "--warningcontinuecancel", question,
+                            "--continue-label", ok_label], check=False)
+        return r.returncode == 0
+    if shutil.which("zenity"):
+        r = subprocess.run(["zenity", "--question", "--title", APP, "--icon=dialog-warning", "--text", question,
+                            "--ok-label", ok_label, "--cancel-label", "Cancel"], check=False)
+        return r.returncode == 0
+    r = subprocess.run(["notify-send", "-a", APP, "-u", "critical", "-i", "dialog-warning", "-A", f"yes={ok_label}",
+                        APP, question], capture_output=True, text=True, check=False)
+    return r.stdout.strip() == "yes"
+
+
+def act_empty_trash(_urls):
+    if not confirm("Permanently delete everything in Proton Drive's Trash? This can't be undone.", "Empty Trash"):
+        return 0
+    cli("filesystem", "empty-trash")
+    return notify("Trash is being emptied")
+
+
+ACTIONS = {
+    "copy-link": act_copy_link,
+    "remove-link": act_remove_link,
+    "restore": act_restore,
+    "leave": act_leave,
+    "empty-trash": act_empty_trash,
+}
+
+
+def main():
+    global CLI
+    if len(sys.argv) < 2 or sys.argv[1] not in ACTIONS:
+        print(f"usage: {os.path.basename(sys.argv[0])} {{{'|'.join(ACTIONS)}}} protondrive:/... [...]", file=sys.stderr)
+        return 2
+    CLI = find_cli()
+    try:
+        return ACTIONS[sys.argv[1]](sys.argv[2:])
+    except Exception as e:  # noqa: BLE001 — surface anything as a notification
+        return notify(str(e), error=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

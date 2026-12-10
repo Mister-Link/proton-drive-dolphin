@@ -1,0 +1,22 @@
+{
+    "KDE-KIO-Protocols": {
+        "protondrive": {
+            "Class": ":internet",
+            "Icon": "folder-cloud",
+            "copyFromFile": false,
+            "copyToFile": false,
+            "deleting": true,
+            "exec": "kf6/kio/kio_protondrive",
+            "input": "none",
+            "listing": ["Name", "Type", "Size", "Date", "Access", "Owner", "Group", "Link"],
+            "makedir": true,
+            "maxInstances": 8,
+            "maxInstancesPerHost": 4,
+            "moving": true,
+            "output": "filesystem",
+            "protocol": "protondrive",
+            "reading": true,
+            "writing": true
+        }
+    }
+}

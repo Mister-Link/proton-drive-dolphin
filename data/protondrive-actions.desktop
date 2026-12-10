@@ -1,0 +1,33 @@
+[Desktop Entry]
+Type=Service
+MimeType=all/all;
+X-KDE-Protocols=protondrive
+X-KDE-Priority=TopLevel
+X-KDE-Submenu=Proton Drive
+Icon=folder-cloud
+Actions=copyLink;removeLink;restore;leave;emptyTrash;
+
+[Desktop Action copyLink]
+Name=Copy Public Link
+Icon=edit-link
+Exec=protondrive-helper copy-link %U
+
+[Desktop Action removeLink]
+Name=Remove Public Link
+Icon=remove-link
+Exec=protondrive-helper remove-link %U
+
+[Desktop Action restore]
+Name=Restore from Trash
+Icon=edit-undo
+Exec=protondrive-helper restore %U
+
+[Desktop Action leave]
+Name=Leave Share
+Icon=im-user-offline
+Exec=protondrive-helper leave %U
+
+[Desktop Action emptyTrash]
+Name=Empty Proton Drive Trash
+Icon=trash-empty
+Exec=protondrive-helper empty-trash %U
