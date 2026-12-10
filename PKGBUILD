@@ -9,14 +9,12 @@ depends=('kio' 'qt6-base' 'python' 'libnotify')
 makedepends=('cmake' 'extra-cmake-modules')
 optdepends=('wl-clipboard: copy public links on Wayland' 'zenity: confirmation dialogs')
 
-# makepkg works in ./src, which is also the source folder here, so build out of tree.
-BUILDDIR="${BUILDDIR:-/tmp/makepkg-kio-protondrive}"
-
+# makepkg's $srcdir is ./src, which is also the source folder here, so build elsewhere.
 build() {
-  cmake -S "$startdir" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF
-  cmake --build build
+  cmake -S "$startdir" -B "$startdir/pkgbuild" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF
+  cmake --build "$startdir/pkgbuild"
 }
 
 package() {
-  DESTDIR="$pkgdir" cmake --install build
+  DESTDIR="$pkgdir" cmake --install "$startdir/pkgbuild"
 }
