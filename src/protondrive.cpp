@@ -415,7 +415,7 @@ KIO::WorkerResult ProtonDriveWorker::failFrom(const CliResult &r, const QUrl &ur
     const auto &e = r.error;
     if (e.contains(u"login first"_s, Qt::CaseInsensitive)) {
         return KIO::WorkerResult::fail(KIO::ERR_WORKER_DEFINED,
-                                       u"You're not signed in to Proton Drive.\nRun \"proton-drive auth login\" in a terminal, or sign in with Drive Desk."_s);
+                                       u"You're not signed in to Proton Drive.\nRun \"proton-drive auth login\" in a terminal to sign in."_s);
     }
     if (e.contains(u"not found"_s, Qt::CaseInsensitive)) {
         return KIO::WorkerResult::fail(KIO::ERR_DOES_NOT_EXIST, url.toDisplayString());
