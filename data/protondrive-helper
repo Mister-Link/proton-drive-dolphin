@@ -56,11 +56,11 @@ def check_results(res):
 
 
 # ---- access (shared with the KIO worker and proton-drive-guard) ---------------------------
-# Write access is granted only from the dialog Dolphin shows when you open Proton Drive.
-# This helper can take access away (change-access, lock) but never grant it.
+# Read only by default. Write access is granted only by clicking through the protondrive-access
+# dialog (Enable Writing…). This helper can open that dialog or take access away, never grant it.
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "kio-protondrive")
-UNLOCK_FILE = os.path.join(CONFIG_DIR, "unlocked-until")
-READ_FILE = os.path.join(CONFIG_DIR, "read-until")
+UNLOCK_FILE = os.path.join(CONFIG_DIR, "unlocked-until")   # adding allowed until
+FULL_FILE = os.path.join(CONFIG_DIR, "full-until")         # deleting/moving/replacing allowed until
 SECTIONS = [{"id": i} for i in ("my-files", "devices", "shared-with-me", "shared-by-me", "trash")]
 
 
@@ -80,9 +80,15 @@ def write_epoch(path, value):
     os.replace(tmp, path)
 
 
+def full_until():
+    return min(read_epoch(FULL_FILE), read_epoch(UNLOCK_FILE))
+
+
 def require_unlocked():
-    if time.time() >= read_epoch(UNLOCK_FILE):
-        raise RuntimeError("Proton Drive is read only. Use Proton Drive → Change access… and choose Read and write.")
+    """Every helper action that changes something needs full access."""
+    if time.time() >= full_until():
+        raise RuntimeError("This needs full access. Use Proton Drive → Enable Writing… and tick "
+                           "“Also allow deleting, moving, renaming and replacing files”.")
 
 
 def refresh_views(urls):
@@ -97,15 +103,17 @@ def refresh_views(urls):
                         f"string:{d}"], check=False, capture_output=True)
 
 
-def act_change_access(urls):
-    write_epoch(UNLOCK_FILE, 0)
-    write_epoch(READ_FILE, 0)
-    refresh_views(urls)
+def act_enable_writing(urls):
+    dialog = shutil.which("protondrive-access") or "/usr/bin/protondrive-access"
+    rc = subprocess.run([dialog], check=False).returncode
+    if rc == 0:
+        refresh_views(urls)
     return 0
 
 
 def act_lock(urls):
-    """Drop write access now (keeps a Read only choice, so it won't ask again)."""
+    """Back to read only now."""
+    write_epoch(FULL_FILE, 0)
     write_epoch(UNLOCK_FILE, 0)
     refresh_views(urls)
     return 0
@@ -113,13 +121,13 @@ def act_lock(urls):
 
 def act_status(_args):
     now = time.time()
-    w, r = read_epoch(UNLOCK_FILE), read_epoch(READ_FILE)
-    if now < w:
-        print(f"Read and write until {time.strftime('%H:%M', time.localtime(w))}")
-    elif now < r:
-        print(f"Read only until {time.strftime('%H:%M', time.localtime(r))}")
+    w, f = read_epoch(UNLOCK_FILE), full_until()
+    if now < f:
+        print(f"Full access until {time.strftime('%H:%M', time.localtime(f))}")
+    elif now < w:
+        print(f"Adding only until {time.strftime('%H:%M', time.localtime(w))}")
     else:
-        print("Read only (not chosen yet: Dolphin will ask)")
+        print("Read only")
     return 0
 
 
@@ -298,7 +306,8 @@ ACTIONS = {
     "restore": act_restore,
     "leave": act_leave,
     "empty-trash": act_empty_trash,
-    "change-access": act_change_access,
+    "enable-writing": act_enable_writing,
+    "read-only": act_lock,
     "lock": act_lock,
     "status": act_status,
     "install-guard": act_install_guard,
@@ -312,7 +321,7 @@ def main():
         print(f"usage: {os.path.basename(sys.argv[0])} {{{'|'.join(ACTIONS)}}} [MINUTES] [protondrive:/...]",
               file=sys.stderr)
         return 2
-    if sys.argv[1] not in ("change-access", "lock", "status", "install-guard", "uninstall-guard"):
+    if sys.argv[1] not in ("enable-writing", "read-only", "lock", "status", "install-guard", "uninstall-guard"):
         CLI = find_cli()
     try:
         return ACTIONS[sys.argv[1]](sys.argv[2:])

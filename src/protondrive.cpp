@@ -20,6 +20,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <algorithm>
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
@@ -28,7 +29,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLockFile>
 #include <QMimeDatabase>
 #include <QProcess>
 #include <QRandomGenerator>
@@ -251,11 +251,12 @@ qint64 dirSize(const QString &path)
 }
 
 // ---- access ----------------------------------------------------------------------------
-// Opening Proton Drive in Dolphin asks: Read only / Read and write / Cancel. The answer is a
-// time-limited grant stored in two files (so the CLI guard can read the write grant too):
-//   ~/.config/kio-protondrive/unlocked-until   write allowed until this Unix time
-//   ~/.config/kio-protondrive/read-until       read-only chosen; don't ask again until then
-// Writes are checked against unlocked-until at the moment of every write.
+// Proton Drive is read only by default. Right-click → Proton Drive → Enable Writing… opens a
+// dialog (protondrive-access) that grants, for at most an hour, one of two levels:
+//   ~/.config/kio-protondrive/unlocked-until   adding allowed until this Unix time
+//                                              (upload new files, create folders, copy)
+//   ~/.config/kio-protondrive/full-until       also delete, move, rename, replace, until this time
+// Every write is checked against these files at the moment it happens.
 
 QString configDir()
 {
@@ -297,10 +298,17 @@ bool isUnlocked()
     return now() < unlockedUntil();
 }
 
-bool hasGrant()
+qint64 fullUntil()
 {
-    return isUnlocked() || now() < readEpoch(u"read-until"_s);
+    return std::min(readEpoch(u"full-until"_s), unlockedUntil());
 }
+
+bool isFull()
+{
+    return now() < fullUntil();
+}
+
+enum class Level { Add, Full };
 
 QString hhmm(qint64 t)
 {
@@ -328,16 +336,6 @@ struct SettingDef {
 const QList<SettingDef> &settingDefs()
 {
     static const QList<SettingDef> defs = {
-        {u"write-minutes"_s,
-         u"Read and write lasts"_s,
-         u"document-edit"_s,
-         15,
-         {{5, u"5 minutes"_s}, {15, u"15 minutes"_s}, {30, u"30 minutes"_s}, {60, u"1 hour"_s}, {120, u"2 hours"_s}}},
-        {u"read-minutes"_s,
-         u"Ask again after Read only"_s,
-         u"view-visible"_s,
-         60,
-         {{10, u"10 minutes"_s}, {30, u"30 minutes"_s}, {60, u"1 hour"_s}, {240, u"4 hours"_s}, {1440, u"1 day"_s}}},
         {u"status-message"_s, u"Status bar message"_s, u"dialog-information"_s, 1, {{1, u"On"_s}, {0, u"Off"_s}}},
     };
     return defs;
@@ -399,14 +397,13 @@ KIO::UDSEntry dirEntry(const QString &name, const QString &display, const QStrin
 
 QString accessSummary()
 {
+    if (isFull()) {
+        return u"Full access until %1"_s.arg(hhmm(fullUntil()));
+    }
     if (isUnlocked()) {
-        return u"Read and write until %1"_s.arg(hhmm(unlockedUntil()));
+        return u"Adding only until %1"_s.arg(hhmm(unlockedUntil()));
     }
-    const qint64 r = readEpoch(u"read-until"_s);
-    if (now() < r) {
-        return u"Read only until %1"_s.arg(hhmm(r));
-    }
-    return u"Not chosen yet"_s;
+    return u"Read only"_s;
 }
 
 } // namespace
@@ -434,8 +431,9 @@ private:
     QString m_cli;
     bool m_locked = true; // refreshed at the start of listDir/stat; only cosmetic (access bits)
 
-    std::optional<KIO::WorkerResult> requireUnlocked(const QUrl &url, const QUrl &other = {}) const;
-    std::optional<KIO::WorkerResult> askForAccess();
+    std::optional<KIO::WorkerResult> requireAccess(Level level, const QUrl &url, const QUrl &other = {});
+    std::optional<KIO::WorkerResult> refuseMoveFallback(const QUrl &dest, const QUrl &src = {});
+    void warnNotDone(const QString &text);
     bool isViewListing() const;
     KIO::WorkerResult listSettings(const QUrl &url, const QStringList &segs);
     KIO::WorkerResult statSettings(const QUrl &url, const QStringList &segs);
@@ -806,6 +804,9 @@ std::optional<KIO::WorkerResult> ProtonDriveWorker::clearDestination(const QStri
     if (!(flags & KIO::Overwrite)) {
         return KIO::WorkerResult::fail(existing->isDir ? KIO::ERR_DIR_ALREADY_EXIST : KIO::ERR_FILE_ALREADY_EXIST, dest.toDisplayString());
     }
+    if (auto locked = requireAccess(Level::Full, dest)) { // replacing means trashing what's there
+        return locked;
+    }
     QString cli;
     if (auto err = resolve(destSegs, &cli)) {
         return err;
@@ -828,57 +829,34 @@ bool ProtonDriveWorker::isViewListing() const
     return hasMetaData(u"window-id"_s) && !hasMetaData(u"no-auth-prompt"_s);
 }
 
-std::optional<KIO::WorkerResult> ProtonDriveWorker::requireUnlocked(const QUrl &url, const QUrl &other) const
+QString cacheDir()
 {
-    for (const auto &u : {url, other}) {
-        if (!u.isEmpty() && segments(u).value(0) == kSettingsSeg) {
-            return KIO::WorkerResult::fail(KIO::ERR_ACCESS_DENIED, u.toDisplayString());
-        }
-    }
-    if (isUnlocked()) {
-        return std::nullopt;
-    }
-    const bool readChosen = now() < readEpoch(u"read-until"_s);
-    return KIO::WorkerResult::fail(KIO::ERR_WORKER_DEFINED,
-                                   (readChosen ? u"You opened Proton Drive as Read only, so nothing was changed."_s
-                                               : u"Proton Drive is read only right now, so nothing was changed."_s)
-                                       + u"\n\nTo make changes, right-click → Proton Drive → Change access… and choose Read and write "
-                                         u"(or open Proton Drive → Settings → Current access)."_s);
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + u"/kio-protondrive"_s;
 }
 
-/** Ask Read only / Read and write / Cancel if there's no current grant. Only for view listings. */
-std::optional<KIO::WorkerResult> ProtonDriveWorker::askForAccess()
+/** A popup that can't be missed: Dolphin may show a worker error only in its status bar, or a
+ *  multi-file job may skip it. KIO puts a "Do not show again" box on every worker popup and would
+ *  replay a ticked answer silently; a one-time key means it can never be silenced. */
+void ProtonDriveWorker::warnNotDone(const QString &text)
 {
-    if (hasGrant() || !isViewListing()) {
-        return std::nullopt;
+    // One popup per burst (e.g. a 200-file delete fails 200 times).
+    const QString stamp = cacheDir() + u"/last-warning"_s;
+    QDir().mkpath(cacheDir());
+    const auto last = QFileInfo(stamp).lastModified();
+    if (last.isValid() && last.secsTo(QDateTime::currentDateTime()) < 10) {
+        return;
     }
-    // Several workers may list at once (view, folder panel); only one asks, the rest wait.
-    QDir().mkpath(configDir());
-    QLockFile lock(configDir() + u"/prompt.lock"_s);
-    lock.setStaleLockTime(0);
-    if (!lock.tryLock(10 * 60 * 1000)) {
-        return std::nullopt; // nobody answered; carry on read only
+    QFile touch(stamp);
+    if (touch.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        touch.write("1");
+        touch.close();
     }
-    if (hasGrant()) {
-        return std::nullopt;
-    }
-    if (now() - readEpoch(u"cancelled-at"_s) < 3) {
-        return KIO::WorkerResult::fail(KIO::ERR_USER_CANCELED, QString());
-    }
-
-    const int writeMin = settingValue(u"write-minutes"_s);
-    const int readMin = settingValue(u"read-minutes"_s);
-    const auto *wDef = findSetting(u"write-minutes"_s);
-    const auto *rDef = findSetting(u"read-minutes"_s);
-    // KIO always shows a "Do not ask again" checkbox and, if ticked, saves the answer under the
-    // given key and replays it silently next time. A fresh key per prompt means a saved answer
-    // can never be replayed, so the dialog always appears. Sweep up keys from earlier prompts.
     {
         auto cfg = KSharedConfig::openConfig(u"kioslaverc"_s, KConfig::SimpleConfig);
         KConfigGroup cg = cfg->group(u"Notification Messages"_s);
         bool changed = false;
         for (const auto &key : cg.keyList()) {
-            if (key.startsWith(u"protondrive-access-"_s)) {
+            if (key.startsWith(u"protondrive-"_s)) {
                 cg.deleteEntry(key);
                 changed = true;
             }
@@ -887,32 +865,64 @@ std::optional<KIO::WorkerResult> ProtonDriveWorker::askForAccess()
             cfg->sync();
         }
     }
-    const QString onceKey = u"protondrive-access-%1-%2"_s.arg(now()).arg(QRandomGenerator::global()->generate());
-    const int answer = messageBox(u"How do you want to open Proton Drive?\n\n"
-                                  u"Read only: browse, open and copy files out. Nothing in your Drive can be changed. "
-                                  u"You'll be asked again after %1.\n\n"
-                                  u"Read and write: uploads, renames, moves and deletes are allowed for %2, then it goes back to asking."_s
-                                      .arg(choiceLabel(*rDef, readMin), choiceLabel(*wDef, writeMin)),
-                                  WarningTwoActionsCancel,
-                                  u"Proton Drive access"_s,
-                                  u"Read only"_s,
-                                  u"Read and write"_s,
-                                  onceKey);
-    if (answer == PrimaryAction) {
-        writeEpoch(u"unlocked-until"_s, 0);
-        writeEpoch(u"read-until"_s, now() + qint64(readMin) * 60);
+    const QString onceKey = u"protondrive-warning-%1-%2"_s.arg(now()).arg(QRandomGenerator::global()->generate());
+    messageBox(text, Information, u"Proton Drive: not done"_s, QString(), QString(), onceKey);
+}
+
+std::optional<KIO::WorkerResult> ProtonDriveWorker::requireAccess(Level level, const QUrl &url, const QUrl &other)
+{
+    for (const auto &u : {url, other}) {
+        if (!u.isEmpty() && segments(u).value(0) == kSettingsSeg) {
+            return KIO::WorkerResult::fail(KIO::ERR_ACCESS_DENIED, u.toDisplayString());
+        }
+    }
+    if (isFull() || (level == Level::Add && isUnlocked())) {
         return std::nullopt;
     }
-    if (answer == SecondaryAction) {
-        writeEpoch(u"read-until"_s, 0);
-        writeEpoch(u"unlocked-until"_s, now() + qint64(writeMin) * 60);
+    const QString name = url.fileName().isEmpty() ? url.toDisplayString() : url.fileName();
+    QString text;
+    if (isUnlocked()) {
+        text = u"Nothing was changed in your Proton Drive (“%1”).\n\n"
+               u"Writing is on in adding-only mode: you can upload new files, create folders and copy, "
+               u"but not delete, move, rename or replace anything.\n\n"
+               u"To do this, right-click → Proton Drive → Enable Writing… and tick "
+               u"“Also allow deleting, moving, renaming and replacing files”."_s.arg(name);
+    } else {
+        text = u"Nothing was changed in your Proton Drive (“%1”).\n\n"
+               u"Proton Drive is read only.\n\n"
+               u"To make changes, right-click → Proton Drive → Enable Writing…"_s.arg(name);
+    }
+    warnNotDone(text);
+    return KIO::WorkerResult::fail(KIO::ERR_WORKER_DEFINED, text);
+}
+
+// When a move is refused, KIO may fall back to "copy, then delete the original". In adding-only
+// mode the copy would succeed and the delete fail: a duplicate where the user expected a move.
+// So a refused move also refuses, for two minutes, anything written at or under its destination.
+const QString kRefusedMoves = u"/refused-moves"_s;
+
+std::optional<KIO::WorkerResult> ProtonDriveWorker::refuseMoveFallback(const QUrl &dest, const QUrl &src)
+{
+    QFile f(cacheDir() + kRefusedMoves);
+    if (!f.open(QIODevice::ReadOnly)) {
         return std::nullopt;
     }
-    if (answer == 0) {
-        return std::nullopt; // no way to show a dialog: read only, no grant recorded
+    const auto d = dest.adjusted(QUrl::StripTrailingSlash).toString();
+    const auto sStr = src.adjusted(QUrl::StripTrailingSlash).toString();
+    const auto under = [](const QString &path, const QString &root) {
+        return !path.isEmpty() && (path == root || path.startsWith(root + u'/'));
+    };
+    for (const auto &line : QString::fromUtf8(f.readAll()).split(u'\n', Qt::SkipEmptyParts)) {
+        const auto parts = line.split(u'\t');
+        if (parts.size() != 3 || now() - parts[0].toLongLong() > 120) {
+            continue;
+        }
+        if (under(d, parts[1]) || under(sStr, parts[2])) {
+            return KIO::WorkerResult::fail(KIO::ERR_WORKER_DEFINED,
+                                           u"Not copied: this is part of a move that adding-only mode doesn't allow."_s);
+        }
     }
-    writeEpoch(u"cancelled-at"_s, now());
-    return KIO::WorkerResult::fail(KIO::ERR_USER_CANCELED, QString());
+    return std::nullopt;
 }
 
 KIO::WorkerResult ProtonDriveWorker::statSettings(const QUrl &url, const QStringList &segs)
@@ -939,7 +949,8 @@ KIO::WorkerResult ProtonDriveWorker::listSettings(const QUrl &url, const QString
     if (segs.size() == 1) {
         KIO::UDSEntryList list;
         list.append(dirEntry(kChangeAccessSeg,
-                             u"Current access: %1 — open to change"_s.arg(accessSummary()),
+                             isUnlocked() ? u"Current access: %1 — open to make read only"_s.arg(accessSummary())
+                                          : u"Current access: Read only (right-click → Proton Drive → Enable Writing…)"_s,
                              isUnlocked() ? u"object-unlocked"_s : u"object-locked"_s));
         for (const auto &d : settingDefs()) {
             list.append(dirEntry(d.id, u"%1: %2"_s.arg(d.title, choiceLabel(d, settingValue(d))), d.icon));
@@ -951,9 +962,9 @@ KIO::WorkerResult ProtonDriveWorker::listSettings(const QUrl &url, const QString
     // Everything below acts on click. Never act for copy jobs or scripts.
     if (segs.size() == 2 && segs[1] == kChangeAccessSeg) {
         if (isViewListing()) {
+            writeEpoch(u"full-until"_s, 0);
             writeEpoch(u"unlocked-until"_s, 0);
-            writeEpoch(u"read-until"_s, 0);
-            redirection(QUrl(u"protondrive:/"_s)); // listing the root asks again
+            redirection(QUrl(u"protondrive:/settings"_s));
         }
         return KIO::WorkerResult::pass();
     }
@@ -1060,15 +1071,14 @@ KIO::WorkerResult ProtonDriveWorker::listDir(const QUrl &url)
     if (segs.value(0) == kSettingsSeg) {
         return listSettings(url, segs);
     }
-    if (auto cancelled = askForAccess()) {
-        return *cancelled;
-    }
     m_locked = !isUnlocked();
     if (isViewListing() && settingValue(u"status-message"_s)) {
-        if (!m_locked) {
-            infoMessage(u"🔓 Proton Drive: read and write until %1"_s.arg(hhmm(unlockedUntil())));
+        if (isFull()) {
+            infoMessage(u"🔓 Proton Drive: full access (including deleting) until %1"_s.arg(hhmm(fullUntil())));
+        } else if (!m_locked) {
+            infoMessage(u"➕ Proton Drive: adding only until %1 — nothing can be deleted or replaced"_s.arg(hhmm(unlockedUntil())));
         } else {
-            infoMessage(u"🔒 Proton Drive: read only. To make changes: right-click → Proton Drive → Change access…"_s);
+            infoMessage(u"🔒 Proton Drive: read only. To add files: right-click → Proton Drive → Enable Writing…"_s);
         }
     }
     if (segs.isEmpty()) {
@@ -1213,8 +1223,11 @@ KIO::WorkerResult ProtonDriveWorker::get(const QUrl &url)
 
 KIO::WorkerResult ProtonDriveWorker::put(const QUrl &url, int permissions, KIO::JobFlags flags)
 {
-    if (auto locked = requireUnlocked(url)) {
+    if (auto locked = requireAccess(Level::Add, url)) {
         return *locked;
+    }
+    if (auto refused = refuseMoveFallback(url)) {
+        return *refused;
     }
     Q_UNUSED(permissions)
     const auto segs = segments(url);
@@ -1234,6 +1247,9 @@ KIO::WorkerResult ProtonDriveWorker::put(const QUrl &url, int permissions, KIO::
         }
         if (!(flags & KIO::Overwrite)) {
             return KIO::WorkerResult::fail(KIO::ERR_FILE_ALREADY_EXIST, url.toDisplayString());
+        }
+        if (auto locked = requireAccess(Level::Full, url)) { // replacing an existing file
+            return *locked;
         }
     }
 
@@ -1281,7 +1297,10 @@ KIO::WorkerResult ProtonDriveWorker::put(const QUrl &url, int permissions, KIO::
     }
 
     infoMessage(u"Uploading to Proton Drive…"_s);
-    QStringList args{u"filesystem"_s, u"upload"_s, localPath, parentCli, u"--file-conflict-strategy"_s, u"create-new-revision"_s};
+    // Without full access, a file that appeared since the listing gets a renamed copy instead
+    // of a new revision of the existing one.
+    QStringList args{u"filesystem"_s, u"upload"_s, localPath, parentCli, u"--file-conflict-strategy"_s,
+                     isFull() ? u"create-new-revision"_s : u"rename"_s};
     auto r = run(args, 0);
     if (!r.ok && r.error.contains(u"thumbnail"_s, Qt::CaseInsensitive)) {
         r = run(args + QStringList{u"--skip-thumbnails"_s}, 0);
@@ -1313,8 +1332,11 @@ KIO::WorkerResult ProtonDriveWorker::put(const QUrl &url, int permissions, KIO::
 
 KIO::WorkerResult ProtonDriveWorker::mkdir(const QUrl &url, int permissions)
 {
-    if (auto locked = requireUnlocked(url)) {
+    if (auto locked = requireAccess(Level::Add, url)) {
         return *locked;
+    }
+    if (auto refused = refuseMoveFallback(url)) {
+        return *refused;
     }
     Q_UNUSED(permissions)
     const auto segs = segments(url);
@@ -1354,7 +1376,17 @@ KIO::WorkerResult ProtonDriveWorker::mkdir(const QUrl &url, int permissions)
 
 KIO::WorkerResult ProtonDriveWorker::rename(const QUrl &src, const QUrl &dest, KIO::JobFlags flags)
 {
-    if (auto locked = requireUnlocked(src, dest)) {
+    if (auto locked = requireAccess(Level::Full, src, dest)) {
+        if (segments(dest).value(0) != kSettingsSeg) {
+            QDir().mkpath(cacheDir());
+            QFile f(cacheDir() + kRefusedMoves);
+            if (f.open(QIODevice::Append)) {
+                f.write(u"%1\t%2\t%3\n"_s
+                            .arg(now())
+                            .arg(dest.adjusted(QUrl::StripTrailingSlash).toString(), src.adjusted(QUrl::StripTrailingSlash).toString())
+                            .toUtf8());
+            }
+        }
         return *locked;
     }
     const auto s = segments(src);
@@ -1422,8 +1454,11 @@ KIO::WorkerResult ProtonDriveWorker::rename(const QUrl &src, const QUrl &dest, K
 
 KIO::WorkerResult ProtonDriveWorker::copy(const QUrl &src, const QUrl &dest, int permissions, KIO::JobFlags flags)
 {
-    if (auto locked = requireUnlocked(src, dest)) {
+    if (auto locked = requireAccess(Level::Add, src, dest)) {
         return *locked;
+    }
+    if (auto refused = refuseMoveFallback(dest, src)) {
+        return *refused;
     }
     Q_UNUSED(permissions)
     const auto s = segments(src);
@@ -1464,7 +1499,7 @@ KIO::WorkerResult ProtonDriveWorker::copy(const QUrl &src, const QUrl &dest, int
 
 KIO::WorkerResult ProtonDriveWorker::del(const QUrl &url, bool isfile)
 {
-    if (auto locked = requireUnlocked(url)) {
+    if (auto locked = requireAccess(Level::Full, url)) {
         return *locked;
     }
     Q_UNUSED(isfile)

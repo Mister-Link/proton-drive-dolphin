@@ -5,7 +5,7 @@ X-KDE-Protocols=protondrive
 X-KDE-Priority=TopLevel
 X-KDE-Submenu=Proton Drive
 Icon=folder-cloud
-Actions=changeAccess;_SEPARATOR_;copyLink;removeLink;restore;leave;emptyTrash;
+Actions=enableWriting;readOnly;_SEPARATOR_;copyLink;removeLink;restore;leave;emptyTrash;
 
 [Desktop Action copyLink]
 Name=Copy Public Link
@@ -32,7 +32,12 @@ Name=Empty Proton Drive Trash
 Icon=trash-empty
 Exec=protondrive-helper empty-trash %U
 
-[Desktop Action changeAccess]
-Name=Change Access…
-Icon=object-unlocked
-Exec=protondrive-helper change-access %U
+[Desktop Action enableWriting]
+Name=Enable Writing…
+Icon=document-edit
+Exec=protondrive-helper enable-writing %U
+
+[Desktop Action readOnly]
+Name=Back to Read Only
+Icon=object-locked
+Exec=protondrive-helper read-only %U

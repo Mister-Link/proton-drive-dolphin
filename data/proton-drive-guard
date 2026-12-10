@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # proton-drive-guard — stands in front of the real `proton-drive` CLI and refuses anything that
-# could change your Proton Drive while it's locked. Read-only commands always pass through.
-# Write access comes only from Dolphin: open Proton Drive and choose "Read and write".
+# could change your Proton Drive. Read-only commands always pass through. Write access comes only
+# from Dolphin's right-click → Proton Drive → Enable Writing… dialog, at one of two levels:
+#   adding only   create-folder, upload, copy, photo upload (never overwriting or replacing)
+#   full          everything
 #
 # Installed by `protondrive-helper install-guard`, which moves the real binary to
 # ~/.local/lib/proton-drive/proton-drive and puts this script at ~/.local/bin/proton-drive.
@@ -10,7 +12,9 @@
 # determined to bypass it: they could call the real binary directly.
 
 REAL="${PROTON_DRIVE_REAL:-$HOME/.local/lib/proton-drive/proton-drive}"
-UNLOCK_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/kio-protondrive/unlocked-until"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/kio-protondrive"
+UNLOCK_FILE="$CONF/unlocked-until"
+FULL_FILE="$CONF/full-until"
 
 if [[ ! -x "$REAL" ]]; then
     echo "proton-drive-guard: real CLI not found at $REAL" >&2
@@ -34,10 +38,43 @@ READ_ONLY=(
     sharing:status invitation:list album:list album:photos photo:timeline photo:download takeout:run
 )
 
-unlocked() {
+# Commands allowed in adding-only mode (their options are checked in add_args_ok).
+ADD=(filesystem:create-folder filesystem:upload filesystem:copy photo:upload)
+
+valid_until() {
     local until
-    until=$(cat "$UNLOCK_FILE" 2>/dev/null) || return 1
+    until=$(cat "$1" 2>/dev/null) || return 1
     [[ "$until" =~ ^[0-9]+$ ]] && (( $(date +%s) < until ))
+}
+unlocked() { valid_until "$UNLOCK_FILE"; }
+full() { valid_until "$UNLOCK_FILE" && valid_until "$FULL_FILE"; }
+
+# In adding-only mode an upload must say what to do with a name that already exists, and the
+# answer must not touch the existing item (otherwise the CLI would ask, and "replace" is offered).
+# Any option we don't recognise exactly is refused.
+add_args_ok() {
+    local cmd="$1"; shift 2
+    local need_f=0 need_d=0 need_c=0 a v
+    case "$cmd" in
+        filesystem:upload) need_f=1 need_d=1 ;;
+        photo:upload) need_c=1 ;;
+    esac
+    while (( $# )); do
+        a="$1"; shift
+        case "$a" in
+            -f | --file-conflict-strategy) v="${1:-}"; shift || return 1
+                [[ "$cmd" == filesystem:upload && ( "$v" == rename || "$v" == skip ) ]] || return 1; need_f=0 ;;
+            -d | --folder-conflict-strategy) v="${1:-}"; shift || return 1
+                [[ "$cmd" == filesystem:upload && ( "$v" == rename || "$v" == skip || "$v" == merge ) ]] || return 1; need_d=0 ;;
+            -c | --conflict-strategy) v="${1:-}"; shift || return 1
+                [[ "$cmd" == photo:upload && ( "$v" == rename || "$v" == skip ) ]] || return 1; need_c=0 ;;
+            -n | --name) [[ "$cmd" == filesystem:copy ]] || return 1; shift || return 1 ;;
+            -t | --skip-thumbnails | --json) ;;
+            --) break ;;
+            -*) return 1 ;;
+        esac
+    done
+    (( need_f == 0 && need_d == 0 && need_c == 0 ))
 }
 
 # Mirror the CLI's own resolution: group by prefix ("fs" = filesystem), command exact, then by
@@ -58,25 +95,36 @@ resolve() {
     (( ${#matches[@]} == 1 )) && echo "${matches[0]}"
 }
 
-allowed() {
+# Prints the access a command needs: none, add or full.
+needed() {
     # Help and version never change anything.
-    case "${1:-}" in help | --help | -h | version | --version | -v) return 0 ;; esac
+    case "${1:-}" in help | --help | -h | version | --version | -v) echo none; return ;; esac
     local a
-    for a in "$@"; do [[ "$a" == "--help" || "$a" == "-h" ]] && return 0; done
-    # No arguments starts the interactive shell, which can do anything: treat it as a write.
-    (( $# >= 1 )) || return 1
-    local cmd
+    for a in "$@"; do [[ "$a" == "--help" || "$a" == "-h" ]] && { echo none; return; }; done
+    # No arguments starts the interactive shell, which can do anything.
+    (( $# >= 1 )) || { echo full; return; }
+    local cmd r
     cmd=$(resolve "$1" "${2:-}")
-    [[ -n "$cmd" ]] || return 1
-    local r
-    for r in "${READ_ONLY[@]}"; do [[ "$r" == "$cmd" ]] && return 0; done
-    return 1
+    [[ -n "$cmd" ]] || { echo full; return; }
+    for r in "${READ_ONLY[@]}"; do [[ "$r" == "$cmd" ]] && { echo none; return; }; done
+    for r in "${ADD[@]}"; do
+        [[ "$r" == "$cmd" ]] && add_args_ok "$cmd" "$@" && { echo add; return; }
+    done
+    echo full
 }
 
-if unlocked || allowed "$@"; then
+need=$(needed "$@")
+if [[ "$need" == none ]] || full || { [[ "$need" == add ]] && unlocked; }; then
     exec "$REAL" "$@"
 fi
 
-echo "Proton Drive is locked (read-only), so nothing was changed." >&2
-echo "To make changes, open Proton Drive in Dolphin and choose 'Read and write' (right-click → Proton Drive → Change access…)." >&2
+if unlocked; then
+    echo "Proton Drive is in adding-only mode, so nothing was changed." >&2
+    echo "This command could delete, move, rename or replace something (uploads also need" >&2
+    echo "  -f rename|skip -d rename|skip|merge so they never overwrite)." >&2
+    echo "For full access: right-click in Proton Drive → Proton Drive → Enable Writing… and tick 'Also allow deleting…'." >&2
+else
+    echo "Proton Drive is read only, so nothing was changed." >&2
+    echo "To make changes: right-click in Proton Drive (Dolphin) → Proton Drive → Enable Writing…" >&2
+fi
 exit 3
