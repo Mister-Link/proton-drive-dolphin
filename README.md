@@ -31,35 +31,24 @@ network can't hang your session or block suspend.
 
 Proton Drive always opens **read only**: browse, open and copy files out.
 
-To make changes, right-click in Proton Drive → **Proton Drive → Enable Writing…**:
+To make changes, right-click in Proton Drive → **Proton Drive → Allow Changes…**:
 
-- **Allow for:** 5, 15 or 30 minutes, or 1 hour (the maximum). After that it goes back to read
-  only by itself.
-- **Also allow deleting, moving, renaming and replacing files:** unticked by default.
-  - **Unticked (adding only):** upload new files, create folders, copy. Nothing that's already in
-    your Drive can be deleted, moved, renamed or replaced. Name collisions still get Dolphin's
-    usual dialog; Rename and Skip work, Overwrite is refused.
-  - **Ticked (full access):** everything.
+- **Duration:** 5, 15 or 30 minutes, or 1 hour. Returns to read-only afterwards.
+- **Add only** (default): add new files and folders. Name collisions get Dolphin's usual dialog;
+  Rename and Skip work, Overwrite is refused.
+- **Full access:** add, rename, replace, move, and delete files and folders.
 
-**Back to Read Only** in the same menu ends it early.
+While changes are allowed, the same dialog has a **Return to Read-Only** button.
 
 If you try something your current access doesn't allow, a popup says **nothing was changed** and
-why. It stays visible even when Dolphin would otherwise show the error only in the status bar or
-skip it in a multi-file job.
+why. When a move is refused, Dolphin's "copy, then delete" fallback is refused too, so you never
+end up with a copy where you expected a move.
 
-When a move is refused, Dolphin can fall back to "copy, then delete the original". In adding-only
-mode that would leave a copy where you expected a move, so the copy is refused too.
-
-Write access is granted only by clicking through that dialog:
-- It has no command-line options.
-- Scripts, `kioclient` and agents stay read only.
-- Every change is checked at the moment it happens.
+Changes can only be allowed by clicking through that dialog. It has no command-line options, so
+scripts, `kioclient` and agents stay read only. Every change is checked at the moment it happens.
 
 Your Drive isn't mounted and nothing is mirrored locally, so `rm -rf` (even with `sudo`) can't
 reach it.
-
-**Proton Drive → Settings** (inside Dolphin) shows the current access, and opening it goes back
-to read only. It also toggles the status-bar message.
 
 ### Optional: guard the CLI as well
 
@@ -72,7 +61,7 @@ protondrive-helper install-guard     # undo with: protondrive-helper uninstall-g
 
 This puts a guard in front of `proton-drive`:
 - Read-only commands (list, info, download, sharing status…) always work.
-- In adding-only mode, `create-folder`, `copy`, and `upload` / `photo upload` are allowed, but
+- In Add only mode, `create-folder`, `copy`, and `upload` / `photo upload` are allowed, but
   uploads must pass a conflict strategy that never overwrites (`-f rename|skip -d rename|skip|merge`,
   `-c rename|skip`).
 - Everything else, including abbreviations, the interactive shell and unknown commands, needs
@@ -83,7 +72,7 @@ The guard stops accidents, not someone determined: the real binary is moved to
 `~/.local/lib/proton-drive/`, and anything that calls it there directly isn't checked.
 
 **Right-click → Proton Drive** adds:
-- Enable Writing… / Back to Read Only
+- Allow Changes…
 - Copy Public Link (creates a viewer link if there isn't one)
 - Remove Public Link
 - Restore from Trash
@@ -189,7 +178,7 @@ Files:
 |---|---|
 | `src/protondrive.cpp` | the KIO worker |
 | `src/protondrive.json` | protocol metadata |
-| `src/protondrive-access.cpp` | the Enable Writing dialog |
+| `src/protondrive-access.cpp` | the Allow Changes dialog |
 | `data/protondrive-helper` | right-click actions, `status`, `install-guard` (Python) |
 | `data/proton-drive-guard` | optional read-only guard in front of the CLI |
 | `data/protondrive-actions.desktop` | Dolphin service menu |

@@ -57,7 +57,7 @@ def check_results(res):
 
 # ---- access (shared with the KIO worker and proton-drive-guard) ---------------------------
 # Read only by default. Write access is granted only by clicking through the protondrive-access
-# dialog (Enable Writing…). This helper can open that dialog or take access away, never grant it.
+# dialog (Allow Changes…). This helper can open that dialog or take access away, never grant it.
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "kio-protondrive")
 UNLOCK_FILE = os.path.join(CONFIG_DIR, "unlocked-until")   # adding allowed until
 FULL_FILE = os.path.join(CONFIG_DIR, "full-until")         # deleting/moving/replacing allowed until
@@ -87,8 +87,7 @@ def full_until():
 def require_unlocked():
     """Every helper action that changes something needs full access."""
     if time.time() >= full_until():
-        raise RuntimeError("This needs full access. Use Proton Drive → Enable Writing… and tick "
-                           "“Also allow deleting, moving, renaming and replacing files”.")
+        raise RuntimeError("This needs full access. Use Proton Drive → Allow Changes… and choose Full access.")
 
 
 def refresh_views(urls):
@@ -103,10 +102,10 @@ def refresh_views(urls):
                         f"string:{d}"], check=False, capture_output=True)
 
 
-def act_enable_writing(urls):
+def act_allow_changes(urls):
     dialog = shutil.which("protondrive-access") or "/usr/bin/protondrive-access"
     rc = subprocess.run([dialog], check=False).returncode
-    if rc == 0:
+    if rc in (0, 3):  # changes allowed, or returned to read-only
         refresh_views(urls)
     return 0
 
@@ -125,7 +124,7 @@ def act_status(_args):
     if now < f:
         print(f"Full access until {time.strftime('%H:%M', time.localtime(f))}")
     elif now < w:
-        print(f"Adding only until {time.strftime('%H:%M', time.localtime(w))}")
+        print(f"Add only until {time.strftime('%H:%M', time.localtime(w))}")
     else:
         print("Read only")
     return 0
@@ -306,7 +305,7 @@ ACTIONS = {
     "restore": act_restore,
     "leave": act_leave,
     "empty-trash": act_empty_trash,
-    "enable-writing": act_enable_writing,
+    "allow-changes": act_allow_changes,
     "read-only": act_lock,
     "lock": act_lock,
     "status": act_status,
@@ -321,7 +320,7 @@ def main():
         print(f"usage: {os.path.basename(sys.argv[0])} {{{'|'.join(ACTIONS)}}} [MINUTES] [protondrive:/...]",
               file=sys.stderr)
         return 2
-    if sys.argv[1] not in ("enable-writing", "read-only", "lock", "status", "install-guard", "uninstall-guard"):
+    if sys.argv[1] not in ("allow-changes", "read-only", "lock", "status", "install-guard", "uninstall-guard"):
         CLI = find_cli()
     try:
         return ACTIONS[sys.argv[1]](sys.argv[2:])

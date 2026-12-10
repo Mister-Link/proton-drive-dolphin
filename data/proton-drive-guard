@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # proton-drive-guard — stands in front of the real `proton-drive` CLI and refuses anything that
 # could change your Proton Drive. Read-only commands always pass through. Write access comes only
-# from Dolphin's right-click → Proton Drive → Enable Writing… dialog, at one of two levels:
-#   adding only   create-folder, upload, copy, photo upload (never overwriting or replacing)
+# from Dolphin's right-click → Proton Drive → Allow Changes… dialog, at one of two levels:
+#   add only      create-folder, upload, copy, photo upload (never overwriting or replacing)
 #   full          everything
 #
 # Installed by `protondrive-helper install-guard`, which moves the real binary to
@@ -119,12 +119,12 @@ if [[ "$need" == none ]] || full || { [[ "$need" == add ]] && unlocked; }; then
 fi
 
 if unlocked; then
-    echo "Proton Drive is in adding-only mode, so nothing was changed." >&2
+    echo "Proton Drive allows adding only right now, so nothing was changed." >&2
     echo "This command could delete, move, rename or replace something (uploads also need" >&2
     echo "  -f rename|skip -d rename|skip|merge so they never overwrite)." >&2
-    echo "For full access: right-click in Proton Drive → Proton Drive → Enable Writing… and tick 'Also allow deleting…'." >&2
+    echo "For this, right-click in Proton Drive → Proton Drive → Allow Changes… and choose Full access." >&2
 else
     echo "Proton Drive is read only, so nothing was changed." >&2
-    echo "To make changes: right-click in Proton Drive (Dolphin) → Proton Drive → Enable Writing…" >&2
+    echo "To make changes: right-click in Proton Drive (Dolphin) → Proton Drive → Allow Changes…" >&2
 fi
 exit 3
