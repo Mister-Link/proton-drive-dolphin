@@ -3,3 +3,4 @@ pkg/
 *.pkg.tar.*
 compile_commands.json
 pkgbuild/
+__pycache__/
