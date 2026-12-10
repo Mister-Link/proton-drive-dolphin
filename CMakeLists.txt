@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(kio-protondrive VERSION 0.1.0 LANGUAGES CXX)
+project(kio-protondrive VERSION 0.2.0 LANGUAGES CXX)
 
 set(QT_MIN_VERSION 6.6)
 set(KF_MIN_VERSION 6.0)
@@ -19,6 +19,6 @@ add_definitions(-DQT_NO_CAST_FROM_ASCII -DQT_NO_CAST_TO_ASCII)
 kcoreaddons_add_plugin(kio_protondrive SOURCES src/protondrive.cpp INSTALL_NAMESPACE "kf6/kio")
 target_link_libraries(kio_protondrive Qt6::Core KF6::KIOCore)
 
-install(PROGRAMS data/protondrive-helper DESTINATION ${KDE_INSTALL_BINDIR})
+install(PROGRAMS data/protondrive-helper data/proton-drive-guard DESTINATION ${KDE_INSTALL_BINDIR})
 install(PROGRAMS data/protondrive-actions.desktop DESTINATION ${KDE_INSTALL_DATADIR}/kio/servicemenus)
 install(FILES data/protondrive.desktop DESTINATION ${KDE_INSTALL_DATADIR}/remoteview)

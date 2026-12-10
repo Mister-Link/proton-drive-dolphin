@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# proton-drive-guard — stands in front of the real `proton-drive` CLI and refuses anything that
+# could change your Proton Drive while it's locked. Read-only commands always pass through.
+# Unlock with: protondrive-helper unlock [MINUTES]   (or "Lock / Unlock Drive" in Dolphin's Places)
+#
+# Installed by `protondrive-helper install-guard`, which moves the real binary to
+# ~/.local/lib/proton-drive/proton-drive and puts this script at ~/.local/bin/proton-drive.
+#
+# This protects against accidents (a runaway script, a stray command), not against someone
+# determined to bypass it: they could call the real binary directly.
+
+REAL="${PROTON_DRIVE_REAL:-$HOME/.local/lib/proton-drive/proton-drive}"
+UNLOCK_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/kio-protondrive/unlocked-until"
+
+if [[ ! -x "$REAL" ]]; then
+    echo "proton-drive-guard: real CLI not found at $REAL" >&2
+    exit 127
+fi
+
+# Every command the CLI knows (group:command), and which of them are read-only.
+ALL=(
+    auth:login auth:logout
+    filesystem:list filesystem:info filesystem:size filesystem:create-folder filesystem:upload
+    filesystem:download filesystem:rename filesystem:copy filesystem:move filesystem:trash
+    filesystem:restore filesystem:delete filesystem:empty-trash
+    sharing:status sharing:invite sharing:leave sharing:remove sharing:set-url sharing:remove-url
+    invitation:list invitation:accept invitation:reject
+    album:list album:create album:update album:delete album:photos album:add-photo album:remove-photo
+    photo:timeline photo:upload photo:download
+    takeout:run
+)
+READ_ONLY=(
+    auth:login auth:logout filesystem:list filesystem:info filesystem:size filesystem:download
+    sharing:status invitation:list album:list album:photos photo:timeline photo:download takeout:run
+)
+
+unlocked() {
+    local until
+    until=$(cat "$UNLOCK_FILE" 2>/dev/null) || return 1
+    [[ "$until" =~ ^[0-9]+$ ]] && (( $(date +%s) < until ))
+}
+
+# Mirror the CLI's own resolution: group by prefix ("fs" = filesystem), command exact, then by
+# unique prefix. Prints group:command, or nothing if it can't be resolved uniquely.
+resolve() {
+    local g="$1" c="$2" e matches=()
+    [[ "$g" == "fs" ]] && g="filesystem"
+    [[ -z "$g" ]] && return
+    for e in "${ALL[@]}"; do
+        [[ "${e%%:*}" == "$g"* && "${e#*:}" == "$c" ]] && matches+=("$e")
+    done
+    if (( ${#matches[@]} != 1 )) && [[ -n "$c" ]]; then
+        matches=()
+        for e in "${ALL[@]}"; do
+            [[ "${e%%:*}" == "$g"* && "${e#*:}" == "$c"* ]] && matches+=("$e")
+        done
+    fi
+    (( ${#matches[@]} == 1 )) && echo "${matches[0]}"
+}
+
+allowed() {
+    # Help and version never change anything.
+    case "${1:-}" in help | --help | -h | version | --version | -v) return 0 ;; esac
+    local a
+    for a in "$@"; do [[ "$a" == "--help" || "$a" == "-h" ]] && return 0; done
+    # No arguments starts the interactive shell, which can do anything: treat it as a write.
+    (( $# >= 1 )) || return 1
+    local cmd
+    cmd=$(resolve "$1" "${2:-}")
+    [[ -n "$cmd" ]] || return 1
+    local r
+    for r in "${READ_ONLY[@]}"; do [[ "$r" == "$cmd" ]] && return 0; done
+    return 1
+}
+
+if unlocked || allowed "$@"; then
+    exec "$REAL" "$@"
+fi
+
+echo "Proton Drive is locked (read-only), so nothing was changed." >&2
+echo "To make changes, unlock first: protondrive-helper unlock 15  (or 'Lock / Unlock Drive' in Dolphin's Places)" >&2
+exit 3

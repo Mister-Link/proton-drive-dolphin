@@ -1,6 +1,6 @@
 # Local package: builds from this checkout.
 pkgname=kio-protondrive
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Browse Proton Drive in Dolphin (protondrive:/) via the proton-drive CLI"
 url='https://github.com/Mister-Link/proton-drive-dolphin'

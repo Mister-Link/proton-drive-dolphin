@@ -5,7 +5,7 @@ X-KDE-Protocols=protondrive
 X-KDE-Priority=TopLevel
 X-KDE-Submenu=Proton Drive
 Icon=folder-cloud
-Actions=copyLink;removeLink;restore;leave;emptyTrash;
+Actions=unlock15;unlock60;lockNow;_SEPARATOR_;copyLink;removeLink;restore;leave;emptyTrash;
 
 [Desktop Action copyLink]
 Name=Copy Public Link
@@ -31,3 +31,18 @@ Exec=protondrive-helper leave %U
 Name=Empty Proton Drive Trash
 Icon=trash-empty
 Exec=protondrive-helper empty-trash %U
+
+[Desktop Action unlock15]
+Name=Unlock Writing for 15 Minutes
+Icon=object-unlocked
+Exec=protondrive-helper unlock 15 %U
+
+[Desktop Action unlock60]
+Name=Unlock Writing for 1 Hour
+Icon=object-unlocked
+Exec=protondrive-helper unlock 60 %U
+
+[Desktop Action lockNow]
+Name=Lock Now (Read-Only)
+Icon=object-locked
+Exec=protondrive-helper lock %U

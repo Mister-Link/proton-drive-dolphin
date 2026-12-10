@@ -245,6 +245,41 @@ qint64 dirSize(const QString &path)
     return total;
 }
 
+// ---- write lock -------------------------------------------------------------------------
+// Proton Drive is read-only unless ~/.config/kio-protondrive/unlocked-until holds a future
+// Unix timestamp (written by `protondrive-helper unlock`). Checked at the moment of every
+// write, so a stale Dolphin view can never get a write through.
+
+QString unlockFile()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + u"/kio-protondrive/unlocked-until"_s;
+}
+
+qint64 unlockedUntil()
+{
+    QFile f(unlockFile());
+    if (!f.open(QIODevice::ReadOnly)) {
+        return 0;
+    }
+    bool ok = false;
+    const qint64 t = QString::fromUtf8(f.readAll()).trimmed().toLongLong(&ok);
+    return ok ? t : 0;
+}
+
+bool isUnlocked()
+{
+    return QDateTime::currentSecsSinceEpoch() < unlockedUntil();
+}
+
+// protondrive:/.lock-toggle is the switch (bookmarked in Places). Opening it toggles the
+// lock and redirects back to the last folder Dolphin showed.
+const QString kToggleSeg = u".lock-toggle"_s;
+
+QString lastDirFile()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + u"/kio-protondrive/last-dir"_s;
+}
+
 } // namespace
 
 class ProtonDriveWorker : public KIO::WorkerBase
@@ -268,6 +303,11 @@ public:
 private:
     QHash<QString, Listing> m_lists;
     QString m_cli;
+    bool m_locked = true; // refreshed at the start of listDir/stat; only cosmetic (access bits)
+
+    std::optional<KIO::WorkerResult> requireUnlocked() const;
+    KIO::WorkerResult toggleLock();
+    void rememberViewedDir(const QUrl &url);
 
     // --- CLI
     QString cliPath();
@@ -648,6 +688,72 @@ std::optional<KIO::WorkerResult> ProtonDriveWorker::clearDestination(const QStri
     return std::nullopt;
 }
 
+// ===================================================================== lock
+
+std::optional<KIO::WorkerResult> ProtonDriveWorker::requireUnlocked() const
+{
+    if (isUnlocked()) {
+        return std::nullopt;
+    }
+    return KIO::WorkerResult::fail(KIO::ERR_WORKER_DEFINED,
+                                   u"Proton Drive is locked (read-only), so nothing was changed.\n\n"
+                                   u"To make changes, right-click in Proton Drive → Proton Drive → Unlock Writing, "
+                                   u"or run: protondrive-helper unlock 15"_s);
+}
+
+void ProtonDriveWorker::rememberViewedDir(const QUrl &url)
+{
+    // Only listings for a visible view (window attached, not a recursive sub-listing).
+    if (!hasMetaData(u"window-id"_s) || hasMetaData(u"no-auth-prompt"_s)) {
+        return;
+    }
+    const auto path = lastDirFile();
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(url.toString().toUtf8());
+    }
+}
+
+KIO::WorkerResult ProtonDriveWorker::toggleLock()
+{
+    QUrl back(u"protondrive:/my-files"_s);
+    QFile f(lastDirFile());
+    if (f.open(QIODevice::ReadOnly)) {
+        const QUrl last(QString::fromUtf8(f.readAll()).trimmed());
+        if (last.isValid() && last.scheme() == u"protondrive"_s && !last.path().contains(kToggleSeg)) {
+            back = last;
+        }
+    }
+
+    QStringList args;
+    if (isUnlocked()) {
+        args = {u"lock"_s, back.toString()};
+    } else {
+        const int answer = messageBox(WarningTwoActionsCancel,
+                                      u"Unlock Proton Drive for changes?\n\n"
+                                      u"While unlocked, Dolphin can upload, rename, move and delete files in your Proton Drive. "
+                                      u"It locks itself again automatically."_s,
+                                      u"Unlock Proton Drive"_s,
+                                      u"Unlock for 15 minutes"_s,
+                                      u"Unlock for 1 hour"_s);
+        if (answer == PrimaryAction) {
+            args = {u"unlock"_s, u"15"_s, back.toString()};
+        } else if (answer == SecondaryAction) {
+            args = {u"unlock"_s, u"60"_s, back.toString()};
+        }
+    }
+    if (!args.isEmpty()) {
+        auto helper = QStandardPaths::findExecutable(u"protondrive-helper"_s);
+        if (helper.isEmpty()) {
+            helper = u"/usr/bin/protondrive-helper"_s;
+        }
+        QProcess::execute(helper, args);
+    }
+    redirection(back);
+    return KIO::WorkerResult::pass();
+}
+
 // ===================================================================== entries
 
 KIO::UDSEntry ProtonDriveWorker::entryFor(const Item &it, bool readOnly) const
@@ -656,6 +762,7 @@ KIO::UDSEntry ProtonDriveWorker::entryFor(const Item &it, bool readOnly) const
     e.reserve(10);
     e.fastInsert(KIO::UDSEntry::UDS_NAME, it.name);
     e.fastInsert(KIO::UDSEntry::UDS_FILE_TYPE, it.isDir ? S_IFDIR : S_IFREG);
+    readOnly = readOnly || m_locked;
     e.fastInsert(KIO::UDSEntry::UDS_ACCESS, it.isDir ? (readOnly ? 0500 : 0700) : (readOnly ? 0400 : 0600));
     e.fastInsert(KIO::UDSEntry::UDS_MIME_TYPE, it.mime);
     if (it.size >= 0) {
@@ -670,8 +777,15 @@ KIO::UDSEntry ProtonDriveWorker::entryFor(const Item &it, bool readOnly) const
     if (!it.icon.isEmpty()) {
         e.fastInsert(KIO::UDSEntry::UDS_ICON_NAME, it.icon);
     }
+    QStringList overlays;
     if (it.shared) {
-        e.fastInsert(KIO::UDSEntry::UDS_ICON_OVERLAY_NAMES, u"emblem-shared"_s);
+        overlays << u"emblem-shared"_s;
+    }
+    if (m_locked && it.isDir) {
+        overlays << u"emblem-readonly"_s;
+    }
+    if (!overlays.isEmpty()) {
+        e.fastInsert(KIO::UDSEntry::UDS_ICON_OVERLAY_NAMES, overlays.join(u','));
     }
     return e;
 }
@@ -680,7 +794,7 @@ KIO::UDSEntry ProtonDriveWorker::rootEntry() const
 {
     KIO::UDSEntry e;
     e.fastInsert(KIO::UDSEntry::UDS_NAME, u"."_s);
-    e.fastInsert(KIO::UDSEntry::UDS_DISPLAY_NAME, u"Proton Drive"_s);
+    e.fastInsert(KIO::UDSEntry::UDS_DISPLAY_NAME, m_locked ? u"Proton Drive (locked)"_s : u"Proton Drive"_s);
     e.fastInsert(KIO::UDSEntry::UDS_FILE_TYPE, S_IFDIR);
     e.fastInsert(KIO::UDSEntry::UDS_ACCESS, 0500);
     e.fastInsert(KIO::UDSEntry::UDS_MIME_TYPE, u"inode/directory"_s);
@@ -694,7 +808,10 @@ KIO::UDSEntry ProtonDriveWorker::sectionEntry(const Section &s) const
     e.fastInsert(KIO::UDSEntry::UDS_NAME, s.id);
     e.fastInsert(KIO::UDSEntry::UDS_DISPLAY_NAME, s.label);
     e.fastInsert(KIO::UDSEntry::UDS_FILE_TYPE, S_IFDIR);
-    e.fastInsert(KIO::UDSEntry::UDS_ACCESS, s.writableRoot ? 0700 : 0500);
+    e.fastInsert(KIO::UDSEntry::UDS_ACCESS, s.writableRoot && !m_locked ? 0700 : 0500);
+    if (m_locked) {
+        e.fastInsert(KIO::UDSEntry::UDS_ICON_OVERLAY_NAMES, u"emblem-readonly"_s);
+    }
     e.fastInsert(KIO::UDSEntry::UDS_MIME_TYPE, u"inode/directory"_s);
     e.fastInsert(KIO::UDSEntry::UDS_ICON_NAME, s.icon);
     return e;
@@ -704,7 +821,17 @@ KIO::UDSEntry ProtonDriveWorker::sectionEntry(const Section &s) const
 
 KIO::WorkerResult ProtonDriveWorker::listDir(const QUrl &url)
 {
+    m_locked = !isUnlocked();
     const auto segs = segments(url);
+    if (segs.size() == 1 && segs[0] == kToggleSeg) {
+        return toggleLock();
+    }
+    rememberViewedDir(url);
+    if (m_locked) {
+        infoMessage(u"🔒 Proton Drive is locked (read-only). Use “Lock / Unlock” in Places to make changes."_s);
+    } else {
+        infoMessage(u"🔓 Proton Drive is writable until %1."_s.arg(QDateTime::fromSecsSinceEpoch(unlockedUntil()).toString(u"HH:mm"_s)));
+    }
     if (segs.isEmpty()) {
         KIO::UDSEntryList list;
         for (const auto &s : sections()) {
@@ -727,7 +854,19 @@ KIO::WorkerResult ProtonDriveWorker::listDir(const QUrl &url)
 
 KIO::WorkerResult ProtonDriveWorker::stat(const QUrl &url)
 {
+    m_locked = !isUnlocked();
     const auto segs = segments(url);
+    if (segs.size() == 1 && segs[0] == kToggleSeg) {
+        KIO::UDSEntry e;
+        e.fastInsert(KIO::UDSEntry::UDS_NAME, kToggleSeg);
+        e.fastInsert(KIO::UDSEntry::UDS_DISPLAY_NAME, u"Lock / Unlock"_s);
+        e.fastInsert(KIO::UDSEntry::UDS_FILE_TYPE, S_IFDIR);
+        e.fastInsert(KIO::UDSEntry::UDS_ACCESS, 0500);
+        e.fastInsert(KIO::UDSEntry::UDS_MIME_TYPE, u"inode/directory"_s);
+        e.fastInsert(KIO::UDSEntry::UDS_ICON_NAME, m_locked ? u"object-locked"_s : u"object-unlocked"_s);
+        statEntry(e);
+        return KIO::WorkerResult::pass();
+    }
     if (segs.isEmpty()) {
         statEntry(rootEntry());
         return KIO::WorkerResult::pass();
@@ -842,6 +981,9 @@ KIO::WorkerResult ProtonDriveWorker::get(const QUrl &url)
 
 KIO::WorkerResult ProtonDriveWorker::put(const QUrl &url, int permissions, KIO::JobFlags flags)
 {
+    if (auto locked = requireUnlocked()) {
+        return *locked;
+    }
     Q_UNUSED(permissions)
     const auto segs = segments(url);
     if (segs.size() < 2) {
@@ -939,6 +1081,9 @@ KIO::WorkerResult ProtonDriveWorker::put(const QUrl &url, int permissions, KIO::
 
 KIO::WorkerResult ProtonDriveWorker::mkdir(const QUrl &url, int permissions)
 {
+    if (auto locked = requireUnlocked()) {
+        return *locked;
+    }
     Q_UNUSED(permissions)
     const auto segs = segments(url);
     if (segs.size() < 2) {
@@ -977,6 +1122,9 @@ KIO::WorkerResult ProtonDriveWorker::mkdir(const QUrl &url, int permissions)
 
 KIO::WorkerResult ProtonDriveWorker::rename(const QUrl &src, const QUrl &dest, KIO::JobFlags flags)
 {
+    if (auto locked = requireUnlocked()) {
+        return *locked;
+    }
     const auto s = segments(src);
     const auto d = segments(dest);
     if (s.size() < 2 || d.size() < 2 || s[0] == u"trash"_s || d[0] == u"trash"_s || s[0] != d[0]) {
@@ -1042,6 +1190,9 @@ KIO::WorkerResult ProtonDriveWorker::rename(const QUrl &src, const QUrl &dest, K
 
 KIO::WorkerResult ProtonDriveWorker::copy(const QUrl &src, const QUrl &dest, int permissions, KIO::JobFlags flags)
 {
+    if (auto locked = requireUnlocked()) {
+        return *locked;
+    }
     Q_UNUSED(permissions)
     const auto s = segments(src);
     const auto d = segments(dest);
@@ -1081,6 +1232,9 @@ KIO::WorkerResult ProtonDriveWorker::copy(const QUrl &src, const QUrl &dest, int
 
 KIO::WorkerResult ProtonDriveWorker::del(const QUrl &url, bool isfile)
 {
+    if (auto locked = requireUnlocked()) {
+        return *locked;
+    }
     Q_UNUSED(isfile)
     const auto segs = segments(url);
     if (segs.size() < 2) {

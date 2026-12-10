@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from urllib.parse import unquote, urlparse
 
 SLASH_STAND_IN = "∕"
@@ -54,6 +55,151 @@ def check_results(res):
             raise RuntimeError((item.get("error") or {}).get("message") or "operation failed")
 
 
+# ---- write lock (shared with the KIO worker) ----------------------------------------------
+UNLOCK_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                           "kio-protondrive", "unlocked-until")
+RELOCK_UNIT = "protondrive-relock"
+
+
+def unlocked_until():
+    try:
+        with open(UNLOCK_FILE) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def require_unlocked():
+    if time.time() >= unlocked_until():
+        raise RuntimeError("Proton Drive is locked (read-only). Use Proton Drive → Unlock Writing first.")
+
+
+def refresh_views(urls):
+    """Ask open Dolphin views to re-list so read-only/writable state shows up immediately."""
+    dirs = {"protondrive:/"} | {f"protondrive:/{s['id']}" for s in SECTIONS}
+    for url in urls:
+        if url.startswith("protondrive:"):
+            dirs.add(url.rstrip("/"))
+            dirs.add(url.rstrip("/").rsplit("/", 1)[0] or "protondrive:/")
+    for d in dirs:
+        subprocess.run(["dbus-send", "--session", "--type=signal", "/", "org.kde.KDirNotify.FilesAdded",
+                        f"string:{d}"], check=False, capture_output=True)
+
+
+SECTIONS = [{"id": i} for i in ("my-files", "devices", "shared-with-me", "shared-by-me", "trash")]
+
+
+def set_lock(until, urls, stop_timer=True):
+    os.makedirs(os.path.dirname(UNLOCK_FILE), exist_ok=True)
+    tmp = UNLOCK_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(str(int(until)))
+    os.replace(tmp, UNLOCK_FILE)
+    # Replace any pending re-lock timer (but not from inside that timer's own run).
+    if stop_timer:
+        subprocess.run(["systemctl", "--user", "stop", f"{RELOCK_UNIT}.timer", f"{RELOCK_UNIT}.service"],
+                       check=False, capture_output=True)
+    refresh_views(urls)
+
+
+def act_unlock(args):
+    minutes = 15
+    if args and args[0].isdigit():
+        minutes, args = int(args[0]), args[1:]
+    minutes = max(1, min(minutes, 24 * 60))
+    until = time.time() + minutes * 60
+    set_lock(until, args)
+    # When it expires: mark locked, refresh views, tell the user.
+    subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={RELOCK_UNIT}",
+                    f"--on-active={minutes * 60}", os.path.abspath(sys.argv[0]), "lock", "--expired"],
+                   check=False, capture_output=True)
+    return notify(f"Proton Drive is writable until {time.strftime('%H:%M', time.localtime(until))}. "
+                  "It locks itself again after that.")
+
+
+def act_lock(args):
+    expired = "--expired" in args
+    set_lock(0, [a for a in args if a != "--expired"], stop_timer=not expired)
+    return notify("Proton Drive locked again (read-only)." if expired else "Proton Drive locked (read-only).")
+
+
+def act_status(_args):
+    until = unlocked_until()
+    if time.time() < until:
+        msg = f"Writable until {time.strftime('%H:%M', time.localtime(until))}"
+    else:
+        msg = "Locked (read-only)"
+    print(msg)
+    return 0
+
+
+# ---- CLI guard ---------------------------------------------------------------------------
+LOCAL_BIN = os.path.expanduser("~/.local/bin")
+SHIM = os.path.join(LOCAL_BIN, "proton-drive")
+REAL_DIR = os.path.expanduser("~/.local/lib/proton-drive")
+SHIM_MARK = "# proton-drive-guard shim"
+
+
+def guard_script():
+    for cand in (os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "proton-drive-guard"),
+                 shutil.which("proton-drive-guard") or "", "/usr/bin/proton-drive-guard"):
+        if cand and os.access(cand, os.X_OK):
+            return cand
+    raise RuntimeError("proton-drive-guard is not installed")
+
+
+def is_shim(path):
+    try:
+        with open(path, "rb") as f:
+            return SHIM_MARK.encode() in f.read(4096)
+    except OSError:
+        return False
+
+
+def act_install_guard(_args):
+    guard = guard_script()
+    if is_shim(SHIM):
+        print("The guard is already installed.")
+        return 0
+    real = SHIM if os.access(SHIM, os.X_OK) else shutil.which("proton-drive")
+    if not real:
+        raise RuntimeError("Install the proton-drive CLI first (see the README).")
+    real = os.path.realpath(real)
+    if os.path.dirname(real) == os.path.realpath(LOCAL_BIN):
+        os.makedirs(REAL_DIR, exist_ok=True)
+        moved = os.path.join(REAL_DIR, "proton-drive")
+        os.replace(real, moved)
+        real = moved
+    os.makedirs(LOCAL_BIN, exist_ok=True)
+    with open(SHIM, "w") as f:
+        f.write(f"#!/bin/sh\n{SHIM_MARK}\nPROTON_DRIVE_REAL='{real}' exec '{guard}' \"$@\"\n")
+    os.chmod(SHIM, 0o755)
+    path_dirs = [os.path.realpath(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    if os.path.realpath(LOCAL_BIN) not in path_dirs:
+        print(f"Warning: {LOCAL_BIN} is not on your PATH, so the guard won't be used.", file=sys.stderr)
+    elif shutil.which("proton-drive") and os.path.realpath(shutil.which("proton-drive")) != os.path.realpath(SHIM):
+        print(f"Warning: another proton-drive earlier on PATH ({shutil.which('proton-drive')}) bypasses the guard.",
+              file=sys.stderr)
+    print(f"Guard installed: {SHIM} → {real}\nWrite commands are refused while Proton Drive is locked.")
+    return 0
+
+
+def act_uninstall_guard(_args):
+    if not is_shim(SHIM):
+        print("The guard is not installed.")
+        return 0
+    with open(SHIM) as f:
+        text = f.read()
+    real = text.split("PROTON_DRIVE_REAL='", 1)[1].split("'", 1)[0]
+    if os.path.dirname(real) == REAL_DIR and os.path.exists(real):
+        os.replace(real, SHIM)
+        print(f"Guard removed; real CLI moved back to {SHIM}")
+    else:
+        os.remove(SHIM)
+        print(f"Guard removed; using {real}")
+    return 0
+
+
 def esc(name):
     return name.replace(SLASH_STAND_IN, "/").replace("/", "\\/")
 
@@ -93,6 +239,7 @@ def act_copy_link(urls):
         info = cli("sharing", "status", path) or {}
         link = (info.get("urlAccess") or {}).get("url") if isinstance(info, dict) else None
         if not link:
+            require_unlocked()  # creating a new public link is a change; copying an existing one isn't
             info = cli("sharing", "set-url", path, "--role", "viewer") or {}
             link = (info.get("urlAccess") or {}).get("url")
         if not link:
@@ -103,6 +250,7 @@ def act_copy_link(urls):
 
 
 def act_remove_link(urls):
+    require_unlocked()
     for url in urls:
         path, _ = to_cli_path(url)
         cli("sharing", "remove-url", path)
@@ -110,6 +258,7 @@ def act_remove_link(urls):
 
 
 def act_restore(urls):
+    require_unlocked()
     paths = []
     for url in urls:
         path, segs = to_cli_path(url)
@@ -121,6 +270,7 @@ def act_restore(urls):
 
 
 def act_leave(urls):
+    require_unlocked()
     for url in urls:
         path, segs = to_cli_path(url)
         if segs[0] != "shared-with-me":
@@ -145,6 +295,7 @@ def confirm(question, ok_label):
 
 
 def act_empty_trash(_urls):
+    require_unlocked()
     if not confirm("Permanently delete everything in Proton Drive's Trash? This can't be undone.", "Empty Trash"):
         return 0
     cli("filesystem", "empty-trash")
@@ -157,18 +308,28 @@ ACTIONS = {
     "restore": act_restore,
     "leave": act_leave,
     "empty-trash": act_empty_trash,
+    "unlock": act_unlock,
+    "lock": act_lock,
+    "status": act_status,
+    "install-guard": act_install_guard,
+    "uninstall-guard": act_uninstall_guard,
 }
 
 
 def main():
     global CLI
     if len(sys.argv) < 2 or sys.argv[1] not in ACTIONS:
-        print(f"usage: {os.path.basename(sys.argv[0])} {{{'|'.join(ACTIONS)}}} protondrive:/... [...]", file=sys.stderr)
+        print(f"usage: {os.path.basename(sys.argv[0])} {{{'|'.join(ACTIONS)}}} [MINUTES] [protondrive:/...]",
+              file=sys.stderr)
         return 2
-    CLI = find_cli()
+    if sys.argv[1] not in ("unlock", "lock", "status", "install-guard", "uninstall-guard"):
+        CLI = find_cli()
     try:
         return ACTIONS[sys.argv[1]](sys.argv[2:])
     except Exception as e:  # noqa: BLE001 — surface anything as a notification
+        if sys.argv[1] in ("install-guard", "uninstall-guard", "status"):
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         return notify(str(e), error=True)
 
 
