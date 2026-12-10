@@ -87,7 +87,7 @@ def full_until():
 def require_unlocked():
     """Every helper action that changes something needs full access."""
     if time.time() >= full_until():
-        raise RuntimeError("This needs full access. Use Proton Drive → Allow Changes… and choose Full access.")
+        raise RuntimeError("Nothing was changed. Allow “Full access” changes and try again.")
 
 
 def refresh_views(urls):

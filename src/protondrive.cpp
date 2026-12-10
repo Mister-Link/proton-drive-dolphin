@@ -330,7 +330,7 @@ private:
     QString m_cli;
     bool m_locked = true; // refreshed at the start of listDir/stat; only cosmetic (access bits)
 
-    std::optional<KIO::WorkerResult> requireAccess(Level level, const QUrl &url, const QUrl &other = {});
+    std::optional<KIO::WorkerResult> requireAccess(Level level, const QString &action, const QUrl &url);
     std::optional<KIO::WorkerResult> refuseMoveFallback(const QUrl &dest, const QUrl &src = {});
     void warnNotDone(const QString &text);
     bool isViewListing() const;
@@ -701,7 +701,7 @@ std::optional<KIO::WorkerResult> ProtonDriveWorker::clearDestination(const QStri
     if (!(flags & KIO::Overwrite)) {
         return KIO::WorkerResult::fail(existing->isDir ? KIO::ERR_DIR_ALREADY_EXIST : KIO::ERR_FILE_ALREADY_EXIST, dest.toDisplayString());
     }
-    if (auto locked = requireAccess(Level::Full, dest)) { // replacing means trashing what's there
+    if (auto locked = requireAccess(Level::Full, u"replace"_s, dest)) { // replacing means trashing what's there
         return locked;
     }
     QString cli;
@@ -763,27 +763,17 @@ void ProtonDriveWorker::warnNotDone(const QString &text)
         }
     }
     const QString onceKey = u"protondrive-warning-%1-%2"_s.arg(now()).arg(QRandomGenerator::global()->generate());
-    messageBox(text, Information, u"Proton Drive: not done"_s, QString(), QString(), onceKey);
+    messageBox(text, Information, u"Proton Drive"_s, QString(), QString(), onceKey);
 }
 
-std::optional<KIO::WorkerResult> ProtonDriveWorker::requireAccess(Level level, const QUrl &url, const QUrl &other)
+std::optional<KIO::WorkerResult> ProtonDriveWorker::requireAccess(Level level, const QString &action, const QUrl &url)
 {
-    Q_UNUSED(other)
     if (isFull() || (level == Level::Add && isUnlocked())) {
         return std::nullopt;
     }
     const QString name = url.fileName().isEmpty() ? url.toDisplayString() : url.fileName();
-    QString text;
-    if (isUnlocked()) {
-        text = u"Nothing was changed in your Proton Drive (“%1”).\n\n"
-               u"Changes are set to Add only: you can add new files and folders, "
-               u"but not rename, replace, move or delete anything.\n\n"
-               u"To do this, right-click → Proton Drive → Allow Changes… and choose Full access."_s.arg(name);
-    } else {
-        text = u"Nothing was changed in your Proton Drive (“%1”).\n\n"
-               u"Proton Drive is read only.\n\n"
-               u"To make changes, right-click → Proton Drive → Allow Changes…"_s.arg(name);
-    }
+    const QString text = u"Failed to %1. “%2” wasn't changed. Allow “%3” changes and try again."_s.arg(
+        action, name, level == Level::Full ? u"Full access"_s : u"Add only"_s);
     warnNotDone(text);
     return KIO::WorkerResult::fail(KIO::ERR_WORKER_DEFINED, text);
 }
@@ -811,7 +801,7 @@ std::optional<KIO::WorkerResult> ProtonDriveWorker::refuseMoveFallback(const QUr
         }
         if (under(d, parts[1]) || under(sStr, parts[2])) {
             return KIO::WorkerResult::fail(KIO::ERR_WORKER_DEFINED,
-                                           u"Not copied: this is part of a move, and moving needs Full access."_s);
+                                           u"Not copied: moving needs Full access."_s);
         }
     }
     return std::nullopt;
@@ -898,7 +888,7 @@ KIO::WorkerResult ProtonDriveWorker::listDir(const QUrl &url)
         } else if (!m_locked) {
             infoMessage(u"➕ Proton Drive: add only until %1"_s.arg(hhmm(unlockedUntil())));
         } else {
-            infoMessage(u"🔒 Proton Drive: read only. To make changes: right-click → Proton Drive → Allow Changes…"_s);
+            infoMessage(u"🔒 Proton Drive: read only"_s);
         }
     }
     if (segs.isEmpty()) {
@@ -1039,7 +1029,7 @@ KIO::WorkerResult ProtonDriveWorker::get(const QUrl &url)
 
 KIO::WorkerResult ProtonDriveWorker::put(const QUrl &url, int permissions, KIO::JobFlags flags)
 {
-    if (auto locked = requireAccess(Level::Add, url)) {
+    if (auto locked = requireAccess(Level::Add, u"upload"_s, url)) {
         return *locked;
     }
     if (auto refused = refuseMoveFallback(url)) {
@@ -1064,7 +1054,7 @@ KIO::WorkerResult ProtonDriveWorker::put(const QUrl &url, int permissions, KIO::
         if (!(flags & KIO::Overwrite)) {
             return KIO::WorkerResult::fail(KIO::ERR_FILE_ALREADY_EXIST, url.toDisplayString());
         }
-        if (auto locked = requireAccess(Level::Full, url)) { // replacing an existing file
+        if (auto locked = requireAccess(Level::Full, u"replace"_s, url)) { // replacing an existing file
             return *locked;
         }
     }
@@ -1148,7 +1138,7 @@ KIO::WorkerResult ProtonDriveWorker::put(const QUrl &url, int permissions, KIO::
 
 KIO::WorkerResult ProtonDriveWorker::mkdir(const QUrl &url, int permissions)
 {
-    if (auto locked = requireAccess(Level::Add, url)) {
+    if (auto locked = requireAccess(Level::Add, u"create folder"_s, url)) {
         return *locked;
     }
     if (auto refused = refuseMoveFallback(url)) {
@@ -1192,7 +1182,7 @@ KIO::WorkerResult ProtonDriveWorker::mkdir(const QUrl &url, int permissions)
 
 KIO::WorkerResult ProtonDriveWorker::rename(const QUrl &src, const QUrl &dest, KIO::JobFlags flags)
 {
-    if (auto locked = requireAccess(Level::Full, src, dest)) {
+    if (auto locked = requireAccess(Level::Full, segments(src).mid(0, segments(src).size() - 1) == segments(dest).mid(0, segments(dest).size() - 1) ? u"rename"_s : u"move"_s, src)) {
         {
             QDir().mkpath(cacheDir());
             QFile f(cacheDir() + kRefusedMoves);
@@ -1270,7 +1260,7 @@ KIO::WorkerResult ProtonDriveWorker::rename(const QUrl &src, const QUrl &dest, K
 
 KIO::WorkerResult ProtonDriveWorker::copy(const QUrl &src, const QUrl &dest, int permissions, KIO::JobFlags flags)
 {
-    if (auto locked = requireAccess(Level::Add, src, dest)) {
+    if (auto locked = requireAccess(Level::Add, u"copy"_s, src)) {
         return *locked;
     }
     if (auto refused = refuseMoveFallback(dest, src)) {
@@ -1315,7 +1305,7 @@ KIO::WorkerResult ProtonDriveWorker::copy(const QUrl &src, const QUrl &dest, int
 
 KIO::WorkerResult ProtonDriveWorker::del(const QUrl &url, bool isfile)
 {
-    if (auto locked = requireAccess(Level::Full, url)) {
+    if (auto locked = requireAccess(Level::Full, u"delete"_s, url)) {
         return *locked;
     }
     Q_UNUSED(isfile)

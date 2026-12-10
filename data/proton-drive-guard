@@ -118,13 +118,10 @@ if [[ "$need" == none ]] || full || { [[ "$need" == add ]] && unlocked; }; then
     exec "$REAL" "$@"
 fi
 
-if unlocked; then
-    echo "Proton Drive allows adding only right now, so nothing was changed." >&2
-    echo "This command could delete, move, rename or replace something (uploads also need" >&2
-    echo "  -f rename|skip -d rename|skip|merge so they never overwrite)." >&2
-    echo "For this, right-click in Proton Drive → Proton Drive → Allow Changes… and choose Full access." >&2
-else
-    echo "Proton Drive is read only, so nothing was changed." >&2
-    echo "To make changes: right-click in Proton Drive (Dolphin) → Proton Drive → Allow Changes…" >&2
+what="${1:-proton-drive} ${2:-}"
+if [[ "$need" == add ]]; then tier="Add only"; else tier="Full access"; fi
+echo "Failed to run '${what% }'. Nothing was changed. Allow '$tier' changes (Dolphin: Proton Drive → Allow Changes…) and try again." >&2
+if unlocked && [[ "$need" == full ]] && [[ "$(resolve "${1:-}" "${2:-}")" == *upload ]]; then
+    echo "In Add only, uploads must not overwrite: pass -f rename|skip -d rename|skip|merge (photo upload: -c rename|skip)." >&2
 fi
 exit 3
